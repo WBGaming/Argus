@@ -639,6 +639,9 @@ mod win_impl {
             let pixel_size_um = obj.get_f64("PixelSizeX").unwrap_or(2.9);
             let max_adu = obj.get_i32("MaxADU").unwrap_or(65535).max(255) as u32;
             let can_pulse_guide = obj.get_bool("CanPulseGuide").unwrap_or(false);
+            let max_bin_x = obj.get_i32("MaxBinX").unwrap_or(4).clamp(1, 4) as u16;
+            let max_bin_y = obj.get_i32("MaxBinY").unwrap_or(max_bin_x as i32).clamp(1, 4) as u16;
+            let supported_bins: Vec<u16> = (1..=max_bin_x.min(max_bin_y)).collect();
             let gain_min = obj.get_i32("GainMin").ok();
             let gain_max = obj.get_i32("GainMax").ok();
 
@@ -670,6 +673,7 @@ mod win_impl {
                 max_adu,
                 bin_x: eff_bin,
                 bin_y: eff_bin,
+                supported_bins,
                 gain,
                 gain_min,
                 gain_max,
@@ -975,6 +979,45 @@ mod win_impl {
             Ok(())
         }
     }
+
+    pub struct AscomComRotator {
+        prog_id: String,
+        obj: Option<ComObject>,
+    }
+
+    impl AscomComRotator {
+        pub fn new(prog_id: String) -> Self {
+            Self { prog_id, obj: None }
+        }
+
+        pub fn connect(&mut self) -> Result<(String, f64, bool)> {
+            let obj = ComObject::create(&self.prog_id)?;
+            obj.set_prop("Connected", var_bool(true))?;
+            let name = obj
+                .get_string("Name")
+                .unwrap_or_else(|_| self.prog_id.clone());
+            let pos = obj.get_f64("Position").unwrap_or(0.0).rem_euclid(360.0);
+            let moving = obj.get_bool("IsMoving").unwrap_or(false);
+            self.obj = Some(obj);
+            Ok((name, pos, moving))
+        }
+
+        pub fn poll(&self) -> Result<(f64, bool)> {
+            let obj = self
+                .obj
+                .as_ref()
+                .ok_or_else(|| anyhow!("ASCOM Rotator nicht verbunden"))?;
+            let pos = obj.get_f64("Position")?.rem_euclid(360.0);
+            let moving = obj.get_bool("IsMoving").unwrap_or(false);
+            Ok((pos, moving))
+        }
+
+        pub fn disconnect(&mut self) {
+            if let Some(obj) = self.obj.take() {
+                let _ = obj.set_prop("Connected", var_bool(false));
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -1059,6 +1102,20 @@ mod non_win_impl {
         fn abort_slew(&mut self) -> Result<()> {
             Err(anyhow!("ASCOM COM nur unter Windows"))
         }
+    }
+
+    pub struct AscomComRotator;
+    impl AscomComRotator {
+        pub fn new(_prog_id: String) -> Self {
+            Self
+        }
+        pub fn connect(&mut self) -> Result<(String, f64, bool)> {
+            Err(anyhow!("ASCOM COM Rotator ist nur unter Windows verfügbar."))
+        }
+        pub fn poll(&self) -> Result<(f64, bool)> {
+            Err(anyhow!("ASCOM COM Rotator ist nur unter Windows verfügbar."))
+        }
+        pub fn disconnect(&mut self) {}
     }
 }
 

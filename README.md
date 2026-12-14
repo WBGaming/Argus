@@ -23,7 +23,7 @@ Argus is a native desktop autoguider written in Rust (`eframe`/`egui` + ONNX Run
 ### Key Features
 
 - **Per-Star 2D Seeing Map & Constellation Mesh:** Subpixel position and uncertainty estimation across up to 24 stars with automatic rejection of satellite trails, cosmic rays, and localized seeing spikes.
-- **Adaptive PPEC & Fast Post-Slew Re-Lock:** Learns both fast pinion and main worm periodic errors live; Gram-Schmidt variable projection recovers worm phase in 14–28 s after a slew or meridian flip.
+- **Adaptive PPEC & Fast Post-Slew Re-Lock:** Learns both fast pinion and main worm periodic errors live; Gram-Schmidt variable projection recovers worm phase in 14â€“28 s after a slew or meridian flip.
 - **Comet & Asteroid Vector Tracking:** Automatically flags objects drifting out of the rigid star mesh, fits their linear velocity vector in 20 s, and guides on the background star mesh plus vector offset.
 - **Auto-Exposure & Multi-Exposure Dark Library:** Hysteresis exposure control snapping directly to captured dark tiers, complete with static hot-pixel and blinking RTS-pixel masks.
 - **Reliability:** Blind cloud-coasting (PPEC + polar drift), independent camera and mount watchdogs, and a single 16-bit diagnostic FITS dump on true Star-Lost errors.
@@ -45,7 +45,7 @@ On first launch, click **Cloud -> Download Models** inside Argus to fetch and SH
 ### Windows (x64)
 Download `argus-*-windows-x64.zip` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), extract it, and run `argus.exe`.
 
-### Debian / Ubuntu / Raspberry Pi OS (APT — `amd64` & `arm64`)
+### Debian / Ubuntu / Raspberry Pi OS (APT â€” `amd64` & `arm64`)
 ```bash
 curl -fsSL https://apt.argusguiding.com/argus.gpg | sudo gpg --dearmor -o /usr/share/keyrings/argus.gpg
 echo "deb [signed-by=/usr/share/keyrings/argus.gpg] https://apt.argusguiding.com stable main" | sudo tee /etc/apt/sources.list.d/argus.list

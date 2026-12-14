@@ -336,7 +336,12 @@ pub fn spawn_download_models(
 
     std::thread::spawn(move || {
         let res = (|| -> Result<usize> {
-            fs::create_dir_all(&models_dir)?;
+            fs::create_dir_all(&models_dir).with_context(|| {
+                let abs = std::env::current_dir()
+                    .map(|c| c.join(&models_dir))
+                    .unwrap_or_else(|_| models_dir.clone());
+                format!("Kann Modell-Ordner nicht erstellen ({})", abs.display())
+            })?;
             let client = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(120))
                 .user_agent(format!("ArgusGuiding/{}", env!("CARGO_PKG_VERSION")))
@@ -405,11 +410,10 @@ pub fn spawn_download_models(
                     );
                 }
 
-                // Atomar schreiben (.tmp -> final)
+                // Atomar schreiben (.tmp -> final, mit Windows-Defender-Retry gegen os error 5)
                 let final_path = models_dir.join(&entry.file);
                 let tmp_path = models_dir.join(format!("{}.tmp", entry.file));
-                fs::write(&tmp_path, &data)?;
-                fs::rename(&tmp_path, &final_path)?;
+                write_file_atomic(&tmp_path, &final_path, &data)?;
 
                 // 2) Optionale .json-Metadatei laden
                 if entry.has_meta {
@@ -430,8 +434,7 @@ pub fn spawn_download_models(
                         }
                         let meta_path = final_path.with_extension("json");
                         let meta_tmp = models_dir.join(format!("{}.json.tmp", entry.id));
-                        fs::write(&meta_tmp, &mbytes)?;
-                        fs::rename(&meta_tmp, &meta_path)?;
+                        write_file_atomic(&meta_tmp, &meta_path, &mbytes)?;
                     }
                 }
             }
@@ -463,6 +466,43 @@ pub fn spawn_download_models(
             }
         }
     });
+}
+
+/// Schreibt Daten atomar über eine temporäre Datei ins Ziel — robust unter Windows gegen
+/// kurze Defender-Scan-Locks auf `.tmp` und gegen bestehende Zieldateien (`os error 5`).
+fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<()> {
+    fs::write(tmp_path, data).with_context(|| {
+        format!(
+            "Kann temporäre Datei nicht schreiben ({})",
+            tmp_path.display()
+        )
+    })?;
+
+    let mut last_err = None;
+    for attempt in 0..6 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(60 * attempt as u64));
+        }
+        match fs::rename(tmp_path, final_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                // Auf Windows kann rename fehlschlagen, wenn Ziel existiert oder Defender kurz scannt
+                let _ = fs::remove_file(final_path);
+                last_err = Some(e);
+            }
+        }
+    }
+
+    // Fallback: direkt schreiben und .tmp aufräumen
+    let _ = fs::remove_file(tmp_path);
+    fs::write(final_path, data).with_context(|| {
+        format!(
+            "Kann Datei nicht speichern ({}) [rename-Fehler: {:?}]",
+            final_path.display(),
+            last_err
+        )
+    })?;
+    Ok(())
 }
 
 // ============================================================================

@@ -304,6 +304,26 @@ pub fn sdk_status_label() -> String {
     }
 }
 
+fn parse_supported_bins(raw: &[c_int; 16]) -> Vec<u16> {
+    let mut bins = Vec::new();
+    for &sb in raw {
+        if sb <= 0 {
+            break;
+        }
+        if sb <= 8 {
+            let b = sb as u16;
+            if !bins.contains(&b) {
+                bins.push(b);
+            }
+        }
+    }
+    if bins.is_empty() {
+        bins.push(1);
+    }
+    bins.sort_unstable();
+    bins
+}
+
 /// Durchsucht alle nativ über USB angeschlossenen ZWO ASI Kameras (ASI120MM Mini, 290MM, 220MM, 174MM, etc.).
 pub fn enumerate_zwo_cameras() -> Result<Vec<DiscoveredZwoCamera>> {
     let sdk = get_sdk()?;
@@ -324,6 +344,7 @@ pub fn enumerate_zwo_cameras() -> Result<Vec<DiscoveredZwoCamera>> {
                 has_st4: prop.st4_port != 0,
                 is_color: prop.is_color_cam != 0,
                 is_usb3: prop.is_usb3_camera != 0,
+                supported_bins: parse_supported_bins(&prop.supported_bins),
             });
         }
     }
@@ -566,6 +587,7 @@ impl CameraBackend for ZwoAsiCamera {
             max_adu,
             bin_x: eff_bin,
             bin_y: eff_bin,
+            supported_bins: parse_supported_bins(&prop.supported_bins),
             gain,
             gain_min,
             gain_max,

@@ -32,6 +32,8 @@ pub struct CalibMatrix {
     pub north_unit: (f64, f64),
     pub cal_dec_deg: f64,
     pub cal_pier_side: i32,
+    /// Rotator-Winkel (°) zum Zeitpunkt der Kalibrierung (für OAG-Rotator-Kompensation)
+    pub cal_rotator_deg: f64,
     pub valid: bool,
 }
 
@@ -42,6 +44,7 @@ impl Default for CalibMatrix {
             north_unit: (0.0, 1.0),
             cal_dec_deg: 0.0,
             cal_pier_side: 0,
+            cal_rotator_deg: 0.0,
             valid: false,
         }
     }
@@ -105,6 +108,23 @@ impl CalibMatrix {
         let c_cal = self.cal_dec_deg.to_radians().cos().abs().max(0.1);
         let c_now = cur_dec_deg.to_radians().cos().abs().max(0.1);
         (c_cal / c_now).clamp(0.4, 4.0)
+    }
+
+    /// Dreht die Kalibrierungs-Basisvektoren (`east_unit`, `north_unit`) exakt um die
+    /// Rotator-Winkeländerung `Δθ = ±(cur_rotator_deg - cal_rotator_deg)` für OAG-Setups,
+    /// bei denen die Guide-Kamera hinter dem Rotator mitdreht.
+    pub fn rotated_for_oag(&self, cur_rotator_deg: f64, reverse_sign: bool) -> Self {
+        let sign = if reverse_sign { -1.0 } else { 1.0 };
+        let delta_deg = (cur_rotator_deg - self.cal_rotator_deg) * sign;
+        if delta_deg.abs() < 1e-4 {
+            return *self;
+        }
+        let (s, c) = delta_deg.to_radians().sin_cos();
+        let rot = |(x, y): (f64, f64)| (x * c - y * s, x * s + y * c);
+        let mut out = *self;
+        out.east_unit = rot(self.east_unit);
+        out.north_unit = rot(self.north_unit);
+        out
     }
 }
 
@@ -647,6 +667,7 @@ impl CalibrationWizard {
                     north_unit: (self.cal_north_vec.0 / n_len, self.cal_north_vec.1 / n_len),
                     cal_dec_deg: mount_dec_deg,
                     cal_pier_side: mount_pier_side,
+                    cal_rotator_deg: 0.0,
                     valid: true,
                 };
 
@@ -1320,6 +1341,7 @@ mod tests {
             north_unit: (-ang.sin(), ang.cos()),
             cal_dec_deg: 20.0,
             cal_pier_side: 0,
+            cal_rotator_deg: 15.0,
             valid: true,
         };
         for pier in [0, 1] {
@@ -1328,5 +1350,20 @@ mod tests {
             assert!((sx - 1.75).abs() < 1e-9);
             assert!((sy - (-0.85)).abs() < 1e-9);
         }
+        // OAG-Rotator-Rotation um +90° (15° -> 105°) prüfen:
+        let m90 = m.rotated_for_oag(105.0, false);
+        let (ra90, dec90) = m90.sensor_to_mount(1.75, -0.85, 0, true);
+        let (sx90, sy90) = m90.mount_to_sensor(ra90, dec90, 0, true);
+        assert!((sx90 - 1.75).abs() < 1e-9);
+        assert!((sy90 - (-0.85)).abs() < 1e-9);
+        // Basis-Rotation: (1, 0) um +90° -> (0, 1)
+        let id = CalibMatrix {
+            valid: true,
+            ..Default::default()
+        };
+        let id90 = id.rotated_for_oag(90.0, false);
+        assert!(id90.east_unit.0.abs() < 1e-9 && (id90.east_unit.1 - 1.0).abs() < 1e-9);
+        let id90_rev = id.rotated_for_oag(90.0, true);
+        assert!(id90_rev.east_unit.0.abs() < 1e-9 && (id90_rev.east_unit.1 + 1.0).abs() < 1e-9);
     }
 }

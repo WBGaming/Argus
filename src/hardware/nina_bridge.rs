@@ -1,3 +1,4 @@
+use base64::Engine;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -28,6 +29,7 @@ pub enum NinaCmd {
     StartLoop,
     StartGuide {
         settle: Option<SettleParams>,
+        recalibrate: bool,
     },
     StopCapture,
     SetPaused(bool),
@@ -36,16 +38,69 @@ pub enum NinaCmd {
         ra_only: bool,
         settle: Option<SettleParams>,
     },
+    SetExposureMs(u32),
+    SetGuideOutputEnabled(bool),
+    FlipCalibration,
+    ClearCalibration,
+    SetLockPosition {
+        x: f64,
+        y: f64,
+        exact: bool,
+    },
+    SetLockShiftEnabled(bool),
+    SetLockShiftParams {
+        rate_x: f64,
+        rate_y: f64,
+        units: String, // "arcsec/hr" | "pixels/hr"
+        axes: String,  // "RA/Dec" | "X/Y"
+    },
+    SetDecGuideMode(String), // "Auto" | "North" | "South" | "Off"
+    GuidePulse {
+        direction: String, // "N"|"S"|"E"|"W"|"North"|"South"|"East"|"West"
+        duration_ms: u32,
+    },
+    SetAlgoParam {
+        axis: String, // "ra" | "dec"
+        name: String, // "aggressiveness" | "minMove"
+        value: f64,
+    },
+    SaveImage,
+    Shutdown,
 }
 
 #[derive(Debug, Clone)]
 pub struct NinaSharedState {
     pub app_state: String, // "Stopped", "Looping", "Guiding", "Paused"
     pub connected: bool,
+    pub calibrated: bool,
     pub paused: bool,
+    pub settling: bool,
+    pub guide_output_enabled: bool,
     pub pixel_scale: f64,
     pub frame_size: (usize, usize),
+    pub binning: u16,
     pub exposure_ms: u32,
+    pub camera_name: String,
+    pub mount_name: String,
+    pub sensor_temp_c: Option<f64>,
+    pub lock_position: Option<(f64, f64)>,
+    pub lock_shift_enabled: bool,
+    pub lock_shift_rate: (f64, f64),
+    pub lock_shift_units: String,
+    pub lock_shift_axes: String,
+    pub dec_guide_mode: String,
+    pub ra_aggressiveness: f64,
+    pub dec_aggressiveness: f64,
+    pub min_move_px: f64,
+    pub ra_rate_px_s: f64,
+    pub dec_rate_px_s: f64,
+    pub ra_angle_rad: f64,
+    pub dec_angle_rad: f64,
+    pub pier_side: String,
+    pub star_patch_size: usize,
+    pub star_patch_pixels: Vec<u16>,
+    pub star_patch_snr: f64,
+    pub last_saved_fits: String,
 }
 
 impl Default for NinaSharedState {
@@ -53,10 +108,35 @@ impl Default for NinaSharedState {
         Self {
             app_state: "Stopped".into(),
             connected: false,
+            calibrated: true,
             paused: false,
+            settling: false,
+            guide_output_enabled: true,
             pixel_scale: 2.3001,
             frame_size: (1440, 1080),
+            binning: 1,
             exposure_ms: 1000,
+            camera_name: "Argus Guide Camera".into(),
+            mount_name: "Argus PulseGuide Mount".into(),
+            sensor_temp_c: None,
+            lock_position: None,
+            lock_shift_enabled: false,
+            lock_shift_rate: (0.0, 0.0),
+            lock_shift_units: "arcsec/hr".into(),
+            lock_shift_axes: "RA/Dec".into(),
+            dec_guide_mode: "Auto".into(),
+            ra_aggressiveness: 75.0,
+            dec_aggressiveness: 70.0,
+            min_move_px: 0.10,
+            ra_rate_px_s: 3.26,
+            dec_rate_px_s: 3.26,
+            ra_angle_rad: 0.0,
+            dec_angle_rad: std::f64::consts::FRAC_PI_2,
+            pier_side: "East".into(),
+            star_patch_size: 15,
+            star_patch_pixels: Vec::new(),
+            star_patch_snr: 30.0,
+            last_saved_fits: "logs/argus_saved.fits".into(),
         }
     }
 }
@@ -79,8 +159,10 @@ impl NinaBridge {
         let clients_bg = Arc::clone(&clients);
 
         thread::spawn(move || {
-            let Ok(listener) = TcpListener::bind(("0.0.0.0", port)) else {
-                eprintln!("[N.I.N.A. Bridge] Port {port} bereits belegt (läuft PHD2 noch?).");
+            // Standardmäßig an 127.0.0.1 binden, damit Windows beim Start kein Firewall-Popup auslöst.
+            // Lokale Astro-Apps (N.I.N.A., APT, SGP, Voyager, Ekos/KStars) verbinden sich über localhost:4400.
+            let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else {
+                eprintln!("[PHD2/N.I.N.A. Bridge] Port {port} bereits belegt (läuft PHD2 noch?).");
                 return;
             };
             for stream in listener.incoming().flatten() {
@@ -154,8 +236,53 @@ impl NinaBridge {
         }
     }
 
-    /// Sendet einen PHD2-kompatiblen GuideStep an N.I.N.A.
-    /// Hinweis: N.I.N.A. erwartet RADistanceRaw/DECDistanceRaw in PIXELN (skaliert selbst via get_pixel_scale).
+    /// Aktualisiert erweiterte Telemetrie für die vollständige PHD2-JSON-RPC-Kompatibilität.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_extended(
+        &self,
+        calibrated: bool,
+        settling: bool,
+        guide_output_enabled: bool,
+        binning: u16,
+        camera_name: &str,
+        mount_name: &str,
+        sensor_temp_c: Option<f64>,
+        lock_position: Option<(f64, f64)>,
+        ra_agg: f64,
+        dec_agg: f64,
+        min_move_px: f64,
+        pier_side: &str,
+    ) {
+        if let Ok(mut st) = self.state.lock() {
+            st.calibrated = calibrated;
+            st.settling = settling;
+            st.guide_output_enabled = guide_output_enabled;
+            st.binning = binning;
+            if !camera_name.is_empty() {
+                st.camera_name = camera_name.to_string();
+            }
+            if !mount_name.is_empty() {
+                st.mount_name = mount_name.to_string();
+            }
+            st.sensor_temp_c = sensor_temp_c;
+            st.lock_position = lock_position;
+            st.ra_aggressiveness = (ra_agg * 100.0).clamp(0.0, 100.0);
+            st.dec_aggressiveness = (dec_agg * 100.0).clamp(0.0, 100.0);
+            st.min_move_px = min_move_px;
+            st.pier_side = pier_side.to_string();
+        }
+    }
+
+    pub fn update_star_thumbnail(&self, side: usize, pixels: Vec<u16>, snr: f64) {
+        if let Ok(mut st) = self.state.lock() {
+            st.star_patch_size = side;
+            st.star_patch_pixels = pixels;
+            st.star_patch_snr = snr;
+        }
+    }
+
+    /// Sendet einen PHD2-kompatiblen GuideStep an N.I.N.A. / APT / SGP / Voyager.
+    /// Hinweis: Clients erwarten RADistanceRaw/DECDistanceRaw in PIXELN (skaliert via get_pixel_scale).
     pub fn publish_guide_step(
         &self,
         frame: u64,
@@ -209,6 +336,19 @@ impl NinaBridge {
             "Timestamp": unix_ts(),
             "Host": "localhost",
             "Inst": 1
+        }));
+    }
+
+    pub fn broadcast_calibration_flipped(&self) {
+        if !self.enabled {
+            return;
+        }
+        self.broadcast_json(&json!({
+            "Event": "CalibrationDataFlipped",
+            "Timestamp": unix_ts(),
+            "Host": "localhost",
+            "Inst": 1,
+            "Mount": "Argus"
         }));
     }
 
@@ -317,13 +457,58 @@ fn send_line(stream: &mut TcpStream, val: &Value) {
     let _ = stream.write_all(line.as_bytes());
 }
 
+fn param_at<'a>(req: &'a Value, idx: usize, key: &str) -> Option<&'a Value> {
+    let params = req.get("params")?;
+    if let Some(obj) = params.as_object() {
+        obj.get(key)
+    } else if let Some(arr) = params.as_array() {
+        arr.get(idx)
+    } else {
+        None
+    }
+}
+
+fn build_star_image_json(st: &NinaSharedState, req_size: usize) -> Value {
+    let side = if !st.star_patch_pixels.is_empty() && st.star_patch_size >= 7 {
+        st.star_patch_size
+    } else {
+        req_size.clamp(15, 31) | 1
+    };
+    let mut bytes = Vec::with_capacity(side * side * 2);
+    if st.star_patch_pixels.len() == side * side {
+        for &px in &st.star_patch_pixels {
+            bytes.extend_from_slice(&px.to_le_bytes());
+        }
+    } else {
+        let c = (side as f64 - 1.0) * 0.5;
+        for y in 0..side {
+            for x in 0..side {
+                let r2 = (x as f64 - c).powi(2) + (y as f64 - c).powi(2);
+                let v = (400.0 + 25000.0 * (-r2 / 6.0).exp()).clamp(0.0, 65535.0) as u16;
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let (lx, ly) = st
+        .lock_position
+        .unwrap_or((st.frame_size.0 as f64 * 0.5, st.frame_size.1 as f64 * 0.5));
+    json!({
+        "frame": 1,
+        "width": side,
+        "height": side,
+        "star_pos": [lx, ly],
+        "pixels": b64
+    })
+}
+
 fn handle_client(
     mut stream: TcpStream,
     state: Arc<Mutex<NinaSharedState>>,
     _clients: Arc<Mutex<Vec<TcpStream>>>,
     tx: Sender<NinaCmd>,
 ) {
-    // 1) PHD2-Handshake direkt nach Connect
+    // 1) PHD2-kompatibler Handshake direkt nach Connect
     send_line(
         &mut stream,
         &json!({
@@ -332,7 +517,7 @@ fn handle_client(
             "Host": "localhost",
             "Inst": 1,
             "PHDVersion": "2.6.13",
-            "PHDSubver": "Argus",
+            "PHDSubver": format!("Argus {}", env!("CARGO_PKG_VERSION")),
             "OverlapSupport": true,
             "MsgVersion": 1
         }),
@@ -366,62 +551,178 @@ fn handle_client(
         let st = state.lock().map(|s| s.clone()).unwrap_or_default();
 
         let result: Value = match method {
+            // --- Status & Equipment ---
             "get_app_state" => json!(st.app_state),
             "get_connected" => json!(st.connected),
             "set_connected" => json!(0),
-            "get_calibrated" => json!(true),
+            "get_current_equipment" => json!({
+                "camera": {"name": st.camera_name, "connected": st.connected},
+                "mount": {"name": st.mount_name, "connected": st.connected}
+            }),
+            "get_profile" => json!({"id": 1, "name": "Argus AI Guider"}),
+            "get_profiles" => json!([{"id": 1, "name": "Argus AI Guider"}]),
+            "set_profile" => json!(0),
+            "get_ccd_temperature" => json!({"temperature": st.sensor_temp_c.unwrap_or(20.0)}),
+            "get_cooler_status" => json!({
+                "coolerOn": false,
+                "temperature": st.sensor_temp_c.unwrap_or(20.0),
+                "setpoint": 0.0,
+                "power": 0.0
+            }),
+            "shutdown" => {
+                let _ = tx.send(NinaCmd::Shutdown);
+                json!(0)
+            }
+
+            // --- Kamera & Belichtung ---
+            "get_pixel_scale" => json!(st.pixel_scale),
+            "get_camera_frame_size" => json!([st.frame_size.0, st.frame_size.1]),
+            "get_camera_binning" => json!(st.binning),
+            "get_exposure" => json!(st.exposure_ms),
+            "set_exposure" => {
+                if let Some(ms) = param_at(&req, 0, "exposure").and_then(|v| v.as_u64()) {
+                    let ms_clamped = ms.clamp(1, 30_000) as u32;
+                    if let Ok(mut s) = state.lock() {
+                        s.exposure_ms = ms_clamped;
+                    }
+                    let _ = tx.send(NinaCmd::SetExposureMs(ms_clamped));
+                }
+                json!(0)
+            }
+            "get_exposure_durations" => json!([
+                10, 20, 50, 100, 200, 500, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 8000, 10000
+            ]),
+            "get_use_subframes" => json!(false),
+            "get_search_region" => json!(24),
+            "save_image" => {
+                let _ = tx.send(NinaCmd::SaveImage);
+                json!({"filename": st.last_saved_fits})
+            }
+            "get_star_image" => {
+                let sz = param_at(&req, 0, "size")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(15) as usize;
+                build_star_image_json(&st, sz)
+            }
+            "capture_single_frame" => {
+                if let Some(ms) = param_at(&req, 0, "exposure").and_then(|v| v.as_u64()) {
+                    let _ = tx.send(NinaCmd::SetExposureMs(ms.clamp(1, 30_000) as u32));
+                }
+                let _ = tx.send(NinaCmd::StartLoop);
+                json!(0)
+            }
+
+            // --- Guiding, Dithering & Steuerung ---
             "get_paused" => json!(st.paused),
             "set_paused" => {
-                let p = req
-                    .get("params")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
+                let p = param_at(&req, 0, "paused")
                     .and_then(|b| b.as_bool())
                     .unwrap_or(false);
                 let _ = tx.send(NinaCmd::SetPaused(p));
                 json!(0)
             }
-            "get_pixel_scale" => json!(st.pixel_scale),
-            "get_camera_frame_size" => json!([st.frame_size.0, st.frame_size.1]),
-            "get_exposure" => json!(st.exposure_ms),
-            "get_profile" => json!({"id": 1, "name": "Argus AI Guider"}),
-            "get_profiles" => json!([{"id": 1, "name": "Argus AI Guider"}]),
-            "get_current_equipment" => json!({
-                "camera": {"name": "Argus Alpaca Cam", "connected": st.connected},
-                "mount": {"name": "Argus PulseGuide", "connected": st.connected}
-            }),
+            "get_settling" => json!(st.settling),
+            "get_guide_output_enabled" => json!(st.guide_output_enabled),
+            "set_guide_output_enabled" => {
+                let en = param_at(&req, 0, "enabled")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(true);
+                if let Ok(mut s) = state.lock() {
+                    s.guide_output_enabled = en;
+                }
+                let _ = tx.send(NinaCmd::SetGuideOutputEnabled(en));
+                json!(0)
+            }
+            "get_dec_guide_mode" => json!(st.dec_guide_mode),
+            "set_dec_guide_mode" => {
+                if let Some(mode) = param_at(&req, 0, "mode").and_then(|v| v.as_str()) {
+                    if let Ok(mut s) = state.lock() {
+                        s.dec_guide_mode = mode.to_string();
+                    }
+                    let _ = tx.send(NinaCmd::SetDecGuideMode(mode.to_string()));
+                }
+                json!(0)
+            }
+            "guide_pulse" => {
+                let amount = param_at(&req, 0, "amount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min(5000) as u32;
+                let dir = param_at(&req, 1, "direction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("N")
+                    .to_string();
+                if amount > 0 {
+                    let _ = tx.send(NinaCmd::GuidePulse {
+                        direction: dir,
+                        duration_ms: amount,
+                    });
+                }
+                json!(0)
+            }
+            "get_algo_param_names" => json!(["aggressiveness", "minMove"]),
+            "get_algo_param" => {
+                let axis = param_at(&req, 0, "axis")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ra")
+                    .to_ascii_lowercase();
+                let name = param_at(&req, 1, "name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("aggressiveness");
+                match (axis.as_str(), name) {
+                    ("dec", "aggressiveness") => json!(st.dec_aggressiveness),
+                    (_, "aggressiveness") => json!(st.ra_aggressiveness),
+                    (_, "minMove") => json!(st.min_move_px),
+                    _ => json!(0.0),
+                }
+            }
+            "set_algo_param" => {
+                let axis = param_at(&req, 0, "axis")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ra")
+                    .to_ascii_lowercase();
+                let name = param_at(&req, 1, "name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(val) = param_at(&req, 2, "value").and_then(|v| v.as_f64()) {
+                    let _ = tx.send(NinaCmd::SetAlgoParam {
+                        axis,
+                        name,
+                        value: val,
+                    });
+                }
+                json!(0)
+            }
+            "get_variable_delay_settings" => json!({"Enabled": false, "ShortDelaySeconds": 0, "LongDelaySeconds": 0}),
+            "set_variable_delay_settings" => json!(0),
             "loop" => {
                 let _ = tx.send(NinaCmd::StartLoop);
                 json!(0)
             }
-            "find_star" => json!([st.frame_size.0 as f64 * 0.5, st.frame_size.1 as f64 * 0.5]),
+            "find_star" => {
+                let (x, y) = st
+                    .lock_position
+                    .unwrap_or((st.frame_size.0 as f64 * 0.5, st.frame_size.1 as f64 * 0.5));
+                json!([x, y])
+            }
             "guide" => {
                 let settle = parse_settle_params(&req, 0);
-                let _ = tx.send(NinaCmd::StartGuide { settle });
+                let recalibrate = param_at(&req, 1, "recalibrate")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let _ = tx.send(NinaCmd::StartGuide {
+                    settle,
+                    recalibrate,
+                });
                 json!(0)
             }
             "dither" => {
-                let px = req
-                    .get("params")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
+                let px = param_at(&req, 0, "amount")
                     .and_then(|n| n.as_f64())
-                    .or_else(|| {
-                        req.get("params")
-                            .and_then(|v| v.get("amount"))
-                            .and_then(|n| n.as_f64())
-                    })
                     .unwrap_or(5.0);
-                let ra_only = req
-                    .get("params")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.get(1))
+                let ra_only = param_at(&req, 1, "raOnly")
                     .and_then(|b| b.as_bool())
-                    .or_else(|| {
-                        req.get("params")
-                            .and_then(|v| v.get("raOnly"))
-                            .and_then(|b| b.as_bool())
-                    })
                     .unwrap_or(false);
                 let settle = parse_settle_params(&req, 2);
                 let _ = tx.send(NinaCmd::Dither {
@@ -439,6 +740,94 @@ fn handle_client(
                 );
                 json!(0)
             }
+
+            // --- Kalibrierung & Meridian Flip ---
+            "get_calibrated" => json!(st.calibrated),
+            "get_calibration_data" => json!({
+                "calibrated": st.calibrated,
+                "xAngle": st.ra_angle_rad,
+                "xRate": st.ra_rate_px_s,
+                "xParity": "+",
+                "yAngle": st.dec_angle_rad,
+                "yRate": st.dec_rate_px_s,
+                "yParity": "+",
+                "pierSide": st.pier_side
+            }),
+            "flip_calibration" => {
+                let _ = tx.send(NinaCmd::FlipCalibration);
+                json!(0)
+            }
+            "clear_calibration" => {
+                let _ = tx.send(NinaCmd::ClearCalibration);
+                json!(0)
+            }
+
+            // --- Lock Position & Kometen-Shift (N.I.N.A. Orbitals / Comet Plugins!) ---
+            "get_lock_position" => match st.lock_position {
+                Some((x, y)) => json!([x, y]),
+                None => Value::Null,
+            },
+            "set_lock_position" => {
+                if let (Some(x), Some(y)) = (
+                    param_at(&req, 0, "x").and_then(|v| v.as_f64()),
+                    param_at(&req, 1, "y").and_then(|v| v.as_f64()),
+                ) {
+                    let exact = param_at(&req, 2, "exact")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let _ = tx.send(NinaCmd::SetLockPosition { x, y, exact });
+                }
+                json!(0)
+            }
+            "get_lock_shift_enabled" => json!(st.lock_shift_enabled),
+            "set_lock_shift_enabled" => {
+                let en = param_at(&req, 0, "enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Ok(mut s) = state.lock() {
+                    s.lock_shift_enabled = en;
+                }
+                let _ = tx.send(NinaCmd::SetLockShiftEnabled(en));
+                json!(0)
+            }
+            "get_lock_shift_params" => json!({
+                "enabled": st.lock_shift_enabled,
+                "rate": [st.lock_shift_rate.0, st.lock_shift_rate.1],
+                "units": st.lock_shift_units,
+                "axes": st.lock_shift_axes
+            }),
+            "set_lock_shift_params" => {
+                let rate_arr = param_at(&req, 0, "rate").and_then(|v| v.as_array());
+                let rx = rate_arr
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let ry = rate_arr
+                    .and_then(|a| a.get(1))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let units = param_at(&req, 1, "units")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("arcsec/hr")
+                    .to_string();
+                let axes = param_at(&req, 2, "axes")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("RA/Dec")
+                    .to_string();
+                if let Ok(mut s) = state.lock() {
+                    s.lock_shift_rate = (rx, ry);
+                    s.lock_shift_units = units.clone();
+                    s.lock_shift_axes = axes.clone();
+                }
+                let _ = tx.send(NinaCmd::SetLockShiftParams {
+                    rate_x: rx,
+                    rate_y: ry,
+                    units,
+                    axes,
+                });
+                json!(0)
+            }
+
             _ => json!(0),
         };
 
@@ -475,4 +864,85 @@ fn parse_settle_params(req: &Value, array_idx: usize) -> Option<SettleParams> {
             .unwrap_or(def.timeout_s)
             .clamp(5.0, 300.0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phd2_jsonrpc_full_api_roundtrip() {
+        // Freien Ephemeral-Port ermitteln, dann Bridge darauf starten
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let bridge = NinaBridge::start(port);
+        thread::sleep(Duration::from_millis(80));
+
+        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+
+        // 1) Initiale Version + AppState Events lesen
+        let mut l1 = String::new();
+        let mut l2 = String::new();
+        reader.read_line(&mut l1).unwrap();
+        reader.read_line(&mut l2).unwrap();
+        assert!(l1.contains("\"Event\":\"Version\""));
+        assert!(l2.contains("\"Event\":\"AppState\""));
+
+        // 2) set_exposure -> get_exposure
+        sock.write_all(b"{\"method\":\"set_exposure\",\"params\":[2500],\"id\":10}\r\n")
+            .unwrap();
+        let mut r = String::new();
+        reader.read_line(&mut r).unwrap();
+        assert!(r.contains("\"id\":10"));
+
+        sock.write_all(b"{\"method\":\"get_exposure\",\"id\":11}\r\n")
+            .unwrap();
+        r.clear();
+        reader.read_line(&mut r).unwrap();
+        assert!(r.contains("\"result\":2500"), "got {r}");
+
+        // 3) set_lock_shift_params + get_lock_shift_params
+        sock.write_all(
+            b"{\"method\":\"set_lock_shift_params\",\"params\":{\"rate\":[12.5,-4.2],\"units\":\"arcsec/hr\",\"axes\":\"RA/Dec\"},\"id\":12}\r\n",
+        )
+        .unwrap();
+        r.clear();
+        reader.read_line(&mut r).unwrap();
+        sock.write_all(b"{\"method\":\"get_lock_shift_params\",\"id\":13}\r\n")
+            .unwrap();
+        r.clear();
+        reader.read_line(&mut r).unwrap();
+        assert!(r.contains("12.5") && r.contains("-4.2"), "got {r}");
+
+        // 4) get_calibration_data + get_star_image
+        sock.write_all(b"{\"method\":\"get_calibration_data\",\"id\":14}\r\n")
+            .unwrap();
+        r.clear();
+        reader.read_line(&mut r).unwrap();
+        assert!(r.contains("\"calibrated\":true"), "got {r}");
+
+        sock.write_all(b"{\"method\":\"get_star_image\",\"params\":[15],\"id\":15}\r\n")
+            .unwrap();
+        r.clear();
+        reader.read_line(&mut r).unwrap();
+        assert!(r.contains("\"width\":15") && r.contains("\"pixels\":\""), "got {r}");
+
+        // Kommandos im Channel angekommen?
+        let mut got_exp = false;
+        let mut got_shift = false;
+        while let Ok(cmd) = bridge.rx.try_recv() {
+            match cmd {
+                NinaCmd::SetExposureMs(2500) => got_exp = true,
+                NinaCmd::SetLockShiftParams { rate_x, .. } if (rate_x - 12.5).abs() < 1e-6 => {
+                    got_shift = true
+                }
+                _ => {}
+            }
+        }
+        assert!(got_exp && got_shift);
+    }
 }

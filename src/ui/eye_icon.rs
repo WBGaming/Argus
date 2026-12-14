@@ -387,6 +387,8 @@ pub struct ArgusEyeController {
     icon_cache_small: HashMap<TaskbarIconKey, Vec<u8>>,
     #[cfg(windows)]
     win_taskbar: win_taskbar::WinTaskbarIconSetter,
+    #[cfg(windows)]
+    startup_reapplied: bool,
     last_sent_key: Option<TaskbarIconKey>,
     taskbar_blink_until: Option<Instant>,
     pending_taskbar_key: Option<TaskbarIconKey>,
@@ -415,6 +417,8 @@ impl ArgusEyeController {
             icon_cache_small: HashMap::new(),
             #[cfg(windows)]
             win_taskbar: win_taskbar::WinTaskbarIconSetter::new(),
+            #[cfg(windows)]
+            startup_reapplied: false,
             last_sent_key: None,
             taskbar_blink_until: None,
             pending_taskbar_key: None,
@@ -591,6 +595,11 @@ impl ArgusEyeController {
             );
         if animating {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        } else {
+            #[cfg(windows)]
+            if !self.startup_reapplied {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+            }
         }
 
         // 7) Live-Taskleisten- & Titelleisten-Icon aktualisieren (sparsam per Keyframes)
@@ -644,7 +653,19 @@ impl ArgusEyeController {
             self.key_for_mode(self.target_mode)
         };
 
-        if self.last_sent_key == Some(desired_key) {
+        // Einmaliges Nachsetzen ~450 ms nach Start, damit Windows-11-Explorer
+        // das Icon garantiert auch nach Abschluss der Fenster-Initialisierung übernimmt.
+        #[cfg(windows)]
+        let force_reapply = if !self.startup_reapplied && self.clock_s >= 0.45 {
+            self.startup_reapplied = true;
+            true
+        } else {
+            false
+        };
+        #[cfg(not(windows))]
+        let force_reapply = false;
+
+        if !force_reapply && self.last_sent_key == Some(desired_key) {
             return;
         }
         let icon = self
@@ -653,17 +674,24 @@ impl ArgusEyeController {
             .or_insert_with(|| Arc::new(render_taskbar_icon(desired_key, 64)))
             .clone();
 
-        // Auch winit's internen Icon-Zustand synchron halten
-        ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon.clone())));
+        // WICHTIG: Unter Windows NICHT ViewportCommand::Icon senden!
+        // egui-winit ruft danach window.set_window_icon(tmp) auf, überschreibt ICON_SMALL
+        // und zerstört das temporäre HICON sofort per Drop (DestroyIcon), wodurch das
+        // Titelleisten-Icon komplett verschwindet. Unter Windows verwalten wir alle
+        // HICON-Handles direkt und persistent über WinTaskbarIconSetter.
+        #[cfg(not(windows))]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon.clone())));
+            let _ = frame;
+        }
 
         #[cfg(windows)]
         {
+            let _ = ctx;
             let small_rgba = self
                 .icon_cache_small
                 .entry(desired_key)
                 .or_insert_with(|| render_taskbar_icon(desired_key, 32).rgba);
-            // Exaktes HWND direkt aus eframe::Frame holen + WM_SETICON(ICON_BIG + ICON_SMALL)
-            // + SetClassLongPtrW(GCLP_HICON + GCLP_HICONSM) mit gecachten HICON-Handles setzen!
             if !self
                 .win_taskbar
                 .apply(frame, desired_key, &icon.rgba, 64, small_rgba, 32)
@@ -671,8 +699,6 @@ impl ArgusEyeController {
                 return;
             }
         }
-        #[cfg(not(windows))]
-        let _ = frame;
 
         self.last_sent_key = Some(desired_key);
     }
@@ -1400,16 +1426,21 @@ mod win_taskbar {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::collections::HashMap;
     use std::ffi::c_void;
-    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BI_BITFIELDS, BITMAPINFO, BITMAPV5HEADER, CreateBitmap, CreateDIBSection, DeleteObject,
+        DIB_RGB_COLORS, GetDC, ReleaseDC,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIcon, DestroyIcon, GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL,
-        SendMessageW, SetClassLongPtrW, WM_SETICON,
+        CreateIconIndirect, DestroyIcon, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GetAncestor, HICON,
+        ICON_BIG, ICON_SMALL, ICONINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowPos, WM_SETICON,
     };
 
-    /// Setzt direkt auf dem exakten `eframe`-`HWND` alle Windows-Icon-Slots:
-    /// `WM_SETICON(ICON_BIG + ICON_SMALL)` sowie `SetClassLongPtrW(GCLP_HICON + GCLP_HICONSM)`.
-    /// Alle `HICON`-Handles werden pro Zustand gecacht und bleiben während der Laufzeit gültig
-    /// (kein Race-Condition mit Windows Explorer beim asynchronen Taskleisten-Redraw).
+    /// Setzt direkt auf dem Top-Level-`HWND` alle Windows-Icon-Slots:
+    /// `SetClassLongPtrW(GCLP_HICON + GCLP_HICONSM)`, `WM_SETICON(ICON_BIG + ICON_SMALL)`
+    /// sowie `SetWindowPos(..., SWP_FRAMECHANGED)` für sofortiges Win10/11-Taskbar-Refresh.
+    /// Alle `HICON`-Handles werden pro Zustand gecacht und bleiben während der Laufzeit gültig.
     pub struct WinTaskbarIconSetter {
         hicon_cache: HashMap<TaskbarIconKey, (HICON, HICON)>,
     }
@@ -1430,21 +1461,25 @@ mod win_taskbar {
             rgba_small: &[u8],
             sz_small: u32,
         ) -> bool {
-            let hwnd = match frame.window_handle() {
+            let raw_hwnd = match frame.window_handle() {
                 Ok(wh) => match wh.as_raw() {
                     RawWindowHandle::Win32(h) => HWND(h.hwnd.get() as *mut c_void),
                     _ => return false,
                 },
                 Err(_) => return false,
             };
+            let top_hwnd = unsafe {
+                let root = GetAncestor(raw_hwnd, GA_ROOT);
+                if root.0.is_null() { raw_hwnd } else { root }
+            };
 
             let (h_big, h_small) = if let Some(&pair) = self.hicon_cache.get(&key) {
                 pair
             } else {
-                let Some(hb) = create_hicon_winit_style(rgba_big, sz_big) else {
+                let Some(hb) = create_hicon_dib(rgba_big, sz_big) else {
                     return false;
                 };
-                let Some(hs) = create_hicon_winit_style(rgba_small, sz_small) else {
+                let Some(hs) = create_hicon_dib(rgba_small, sz_small) else {
                     unsafe {
                         let _ = DestroyIcon(hb);
                     }
@@ -1455,20 +1490,28 @@ mod win_taskbar {
             };
 
             unsafe {
-                // Sowohl Klassen-Icons (für Win10/11-Taskbar-Cache) als auch Fenster-Icons aktualisieren!
-                SetClassLongPtrW(hwnd, GCLP_HICON, h_big.0 as isize);
-                SetClassLongPtrW(hwnd, GCLP_HICONSM, h_small.0 as isize);
+                SetClassLongPtrW(top_hwnd, GCLP_HICON, h_big.0 as isize);
+                SetClassLongPtrW(top_hwnd, GCLP_HICONSM, h_small.0 as isize);
                 SendMessageW(
-                    hwnd,
+                    top_hwnd,
                     WM_SETICON,
                     WPARAM(ICON_BIG as usize),
                     LPARAM(h_big.0 as isize),
                 );
                 SendMessageW(
-                    hwnd,
+                    top_hwnd,
                     WM_SETICON,
                     WPARAM(ICON_SMALL as usize),
                     LPARAM(h_small.0 as isize),
+                );
+                let _ = SetWindowPos(
+                    top_hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
             true
@@ -1486,32 +1529,72 @@ mod win_taskbar {
         }
     }
 
-    /// Erzeugt ein natives 32-Bit-Alpha-`HICON` exakt nach der bewährten `winit`-Methode (`CreateIcon`).
-    pub(crate) fn create_hicon_winit_style(rgba: &[u8], sz: u32) -> Option<HICON> {
-        let pixel_count = (sz * sz) as usize;
-        if rgba.len() != pixel_count * 4 {
+    /// Erzeugt ein echtes 32-Bit-ARGB-`HICON` über `CreateDIBSection` (`BITMAPV5HEADER`)
+    /// + `CreateIconIndirect` (sauberer Alpha-Kanal ohne kaputte 1-Bit-AND-Maske).
+    pub(crate) fn create_hicon_dib(rgba: &[u8], sz: u32) -> Option<HICON> {
+        let pixel_count = (sz as usize).checked_mul(sz as usize)?;
+        if rgba.len() != pixel_count * 4 || sz == 0 {
             return None;
         }
-        let mut bgra = Vec::with_capacity(rgba.len());
-        let mut and_mask = Vec::with_capacity(pixel_count);
-        for px in rgba.chunks_exact(4) {
-            bgra.push(px[2]); // B
-            bgra.push(px[1]); // G
-            bgra.push(px[0]); // R
-            bgra.push(px[3]); // A
-            and_mask.push(px[3].wrapping_sub(u8::MAX));
-        }
+
+        let mut bi: BITMAPV5HEADER = unsafe { std::mem::zeroed() };
+        bi.bV5Size = std::mem::size_of::<BITMAPV5HEADER>() as u32;
+        bi.bV5Width = sz as i32;
+        bi.bV5Height = -(sz as i32); // top-down DIB
+        bi.bV5Planes = 1;
+        bi.bV5BitCount = 32;
+        bi.bV5Compression = BI_BITFIELDS;
+        bi.bV5RedMask = 0x00FF_0000;
+        bi.bV5GreenMask = 0x0000_FF00;
+        bi.bV5BlueMask = 0x0000_00FF;
+        bi.bV5AlphaMask = 0xFF00_0000;
+
         unsafe {
-            CreateIcon(
+            let hdc = GetDC(None);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let hbm_color = CreateDIBSection(
+                hdc,
+                &bi as *const BITMAPV5HEADER as *const BITMAPINFO,
+                DIB_RGB_COLORS,
+                &mut bits,
                 None,
-                sz as i32,
-                sz as i32,
-                1,
-                32,
-                and_mask.as_ptr(),
-                bgra.as_ptr(),
+                0,
             )
-            .ok()
+            .ok();
+            let _ = ReleaseDC(None, hdc);
+
+            let hbm_color = hbm_color?;
+            if bits.is_null() {
+                let _ = DeleteObject(hbm_color);
+                return None;
+            }
+
+            let dst = std::slice::from_raw_parts_mut(bits as *mut u8, pixel_count * 4);
+            for (dst_px, src_px) in dst.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+                dst_px[0] = src_px[2]; // B
+                dst_px[1] = src_px[1]; // G
+                dst_px[2] = src_px[0]; // R
+                dst_px[3] = src_px[3]; // A
+            }
+
+            let hbm_mask = CreateBitmap(sz as i32, sz as i32, 1, 1, None);
+            if hbm_mask.0.is_null() {
+                let _ = DeleteObject(hbm_color);
+                return None;
+            }
+
+            let ii = ICONINFO {
+                fIcon: BOOL(1),
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: hbm_mask,
+                hbmColor: hbm_color,
+            };
+            let hicon = CreateIconIndirect(&ii).ok();
+
+            let _ = DeleteObject(hbm_color);
+            let _ = DeleteObject(hbm_mask);
+            hicon
         }
     }
 }
@@ -1536,8 +1619,8 @@ mod tests {
 
         #[cfg(windows)]
         {
-            let h = win_taskbar::create_hicon_winit_style(&icon.rgba, 64);
-            assert!(h.is_some(), "create_hicon_winit_style failed");
+            let h = win_taskbar::create_hicon_dib(&icon.rgba, 64);
+            assert!(h.is_some(), "create_hicon_dib failed");
             let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyIcon(h.unwrap()) };
         }
     }

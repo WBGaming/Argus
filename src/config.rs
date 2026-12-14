@@ -234,6 +234,23 @@ pub struct HardwareConfig {
     pub auto_sync_hardware_optics: bool,
     #[serde(default)]
     pub post_slew_pe_mode: PostSlewPeMode,
+    /// OAG-Modus: Guide-Kamera sitzt hinter dem Rotator und dreht mit (Kalibrierungsmatrix rotiert live mit)
+    #[serde(default)]
+    pub oag_rotator_mode: bool,
+    /// Rotator-Drehrichtung umkehren (bei OAG-Umlenkprisma / Spiegelparität)
+    #[serde(default)]
+    pub rotator_reverse: bool,
+    /// "none" | "alpaca" | "ascom_com" | "manual"
+    #[serde(default)]
+    pub rotator_driver: String,
+    #[serde(default = "default_mount_alpaca_url")]
+    pub rotator_alpaca_url: String,
+    #[serde(default)]
+    pub rotator_device_number: u32,
+    #[serde(default)]
+    pub ascom_rotator_prog_id: String,
+    #[serde(default)]
+    pub manual_rotator_deg: f64,
 }
 
 impl Default for AppConfig {
@@ -271,6 +288,13 @@ impl Default for AppConfig {
                 camera_gain: None,
                 auto_sync_hardware_optics: true,
                 post_slew_pe_mode: PostSlewPeMode::RelockSidereal,
+                oag_rotator_mode: false,
+                rotator_reverse: false,
+                rotator_driver: "none".into(),
+                rotator_alpaca_url: default_mount_alpaca_url(),
+                rotator_device_number: 0,
+                ascom_rotator_prog_id: String::new(),
+                manual_rotator_deg: 0.0,
             },
             guiding: GuidingConfig::default(),
             cloud: CloudConfig::default(),

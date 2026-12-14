@@ -1063,6 +1063,7 @@ impl CameraBackend for IndiCamera {
             max_adu,
             bin_x: eff_bin,
             bin_y: eff_bin,
+            supported_bins: vec![1, 2, 3, 4],
             gain,
             gain_min,
             gain_max,

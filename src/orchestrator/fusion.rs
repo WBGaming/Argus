@@ -1,7 +1,7 @@
 use crate::hardware::CameraFrame;
 use crate::orchestrator::hive::{FusionMode, HiveEngine};
 use crate::vision::detector::{DetectedStar, detect_stars_with_margin};
-use crate::vision::model_manager::ModelManager;
+use crate::vision::model_manager::{ModelManager, StarPrediction};
 use crate::vision::preprocess::extract_normalized_patch;
 use anyhow::Result;
 use ndarray::{Array2, Array4};
@@ -85,11 +85,56 @@ pub struct GuideMeasurement {
     pub infer_ms: f32,
 }
 
+/// Test-Time-Compute / Multipass-Strategie für Stage-1 Patch-CNN (z. B. Argus V4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InferencePassMode {
+    /// Standard 1-Pass Inferenz (Default)
+    #[default]
+    Standard,
+    /// 2-Pass Re-Centering: Bei Off-Center-Sternen (>0.65 px) wird das ROI ganzzahlig neu zentriert
+    ReCenter2Pass,
+    /// 4× D4-Symmetrie-TTA (0°, 90°, 180°, 270°) inkl. Epistemic-Variance-Gewichtung
+    Tta4,
+    /// 2-Pass Re-Centering + 4× D4-Symmetrie-TTA (High Precision)
+    ReCenterTta4,
+    /// 2-Pass Re-Centering + volle 8× D4-Symmetrie-TTA (4 Drehungen + 4 Spiegelungen)
+    ReCenterTta8,
+}
+
+impl InferencePassMode {
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Standard => "1×",
+            Self::ReCenter2Pass => "2-Pass ReCenter",
+            Self::Tta4 => "4× D4-TTA",
+            Self::ReCenterTta4 => "2-Pass + 4× TTA",
+            Self::ReCenterTta8 => "2-Pass + 8× TTA",
+        }
+    }
+
+    pub fn uses_recenter(self) -> bool {
+        matches!(
+            self,
+            Self::ReCenter2Pass | Self::ReCenterTta4 | Self::ReCenterTta8
+        )
+    }
+
+    pub fn tta_views(self) -> usize {
+        match self {
+            Self::Standard | Self::ReCenter2Pass => 1,
+            Self::Tta4 | Self::ReCenterTta4 => 4,
+            Self::ReCenterTta8 => 8,
+        }
+    }
+}
+
 pub struct StarOrchestrator {
     pub slots: Vec<TrackSlot>,
     pub active: bool,
     pub fusion_mode: FusionMode,
     pub hive: HiveEngine,
+    /// Stage-1 Test-Time-Compute / Multipass-Modus (Standard = 1-Pass)
+    pub pass_mode: InferencePassMode,
 
     /// Pro-Stern Seeing-Modellierung (gewichtete Form + lokale Seeing-Gewichtung)
     pub seeing_model_enabled: bool,
@@ -221,6 +266,7 @@ impl StarOrchestrator {
             active: false,
             fusion_mode: FusionMode::Classic,
             hive: HiveEngine::new("models/argus_hive.onnx"),
+            pass_mode: InferencePassMode::Standard,
             seeing_model_enabled: true,
             mesh_ban_enabled: true,
             mesh_ban_thresh_px: 1.25,
@@ -647,18 +693,250 @@ impl StarOrchestrator {
             }
         }
 
-        // Stage 1: Gebatchter ONNX-Aufruf für alle Sterne gleichzeitig
-        let (preds, mem_out_opt, mut infer_ms) = if uses_psf_map {
-            let (p_vec, ms) =
-                model_mgr.infer_psf_map_batch(&batch, psf_map_in.as_ref().unwrap())?;
-            (p_vec, None, ms)
-        } else if is_stateful {
+        // Stage 1: Gebatchter ONNX-Aufruf für alle Sterne gleichzeitig (inkl. optionalem Multipass / D4-TTA)
+        let (preds, mem_out_opt, mut infer_ms) = if is_stateful {
             let (p_vec, m_out, ms) =
                 model_mgr.infer_stateful_batch(&batch, mem_in.as_ref().unwrap())?;
             (p_vec, Some(m_out), ms)
         } else {
-            let (p_vec, ms) = model_mgr.infer_batch(&batch)?;
-            (p_vec, None, ms)
+            let pass_mode = self.pass_mode;
+            let mut total_ms = 0.0_f32;
+            let mut work_batch = batch;
+            let mut pass1_preds: Option<Vec<StarPrediction>> = None;
+
+            // Pass 1 (für Standard, ReCenter2Pass, ReCenterTta4, ReCenterTta8)
+            if pass_mode == InferencePassMode::Standard || pass_mode.uses_recenter() {
+                let (p1, ms1) = if uses_psf_map {
+                    model_mgr.infer_psf_map_batch(&work_batch, psf_map_in.as_ref().unwrap())?
+                } else {
+                    model_mgr.infer_batch(&work_batch)?
+                };
+                total_ms += ms1;
+                pass1_preds = Some(p1);
+            }
+
+            // Optionales 2-Pass Integer-Re-Centering (verlustfrei ohne Interpolations-Blur!)
+            let mut recentered_indices: Vec<usize> = Vec::new();
+            if pass_mode.uses_recenter() {
+                if let Some(ref p1) = pass1_preds {
+                    let center = (p as f32 - 1.0) * 0.5;
+                    let mut shifted_tmp = vec![0.0_f32; p * p];
+                    for (i, pred) in p1.iter().enumerate() {
+                        let dx_c = pred.x - center;
+                        let dy_c = pred.y - center;
+                        if !dx_c.is_finite() || !dy_c.is_finite() {
+                            continue;
+                        }
+                        if dx_c.abs() > 0.65 || dy_c.abs() > 0.65 {
+                            let sx = (dx_c.round() as isize).clamp(-6, 6);
+                            let sy = (dy_c.round() as isize).clamp(-6, 6);
+                            if sx == 0 && sy == 0 {
+                                continue;
+                            }
+                            let new_cx = self.slots[i].roi_x + sx as f32;
+                            let new_cy = self.slots[i].roi_y + sy as f32;
+                            let (nx0, ny0, new_norm) =
+                                extract_normalized_patch(frame, new_cx, new_cy, p);
+                            let real_sx = nx0 as isize - origins[i].0.round() as isize;
+                            let real_sy = ny0 as isize - origins[i].1.round() as isize;
+                            if real_sx == 0 && real_sy == 0 {
+                                continue;
+                            }
+                            origins[i] = (nx0 as f32, ny0 as f32);
+                            if uses_psf_map && i < current_norms.len() {
+                                current_norms[i] = new_norm.clone();
+                            }
+                            // Historie t = 0..t_len-1 ganzzahlig mitverschieben, aktuelles Frame t = t_len-1 aus echtem Sensorbild
+                            for t in 0..t_len.saturating_sub(1) {
+                                if let Some(h_patch) = self.slots[i].history.get(t) {
+                                    shift_patch_integer(h_patch, p, real_sx, real_sy, &mut shifted_tmp);
+                                    for y in 0..p {
+                                        let row = y * p;
+                                        for x in 0..p {
+                                            work_batch[[i, t, y, x]] = shifted_tmp[row + x];
+                                        }
+                                    }
+                                }
+                            }
+                            let last_t = t_len - 1;
+                            for y in 0..p {
+                                let row = y * p;
+                                for x in 0..p {
+                                    work_batch[[i, last_t, y, x]] = new_norm[row + x];
+                                }
+                            }
+                            recentered_indices.push(i);
+                        }
+                    }
+                }
+            }
+
+            let tta_k = pass_mode.tta_views();
+            let final_preds = if tta_k > 1 {
+                // Smart Reuse: Für Sterne, die NICHT neu zentriert wurden, existiert k=0 bereits aus Pass 1!
+                // Dadurch sparen wir ~20% Rechenzeit ohne jeglichen Genauigkeitsverlust.
+                let mut is_recentered = vec![false; n];
+                for &idx in &recentered_indices {
+                    is_recentered[idx] = true;
+                }
+                let have_p1 = pass1_preds.is_some();
+
+                // Liste der tatsächlich zu rechnenden (star_idx, k) Jobs aufbauen
+                let mut jobs: Vec<(usize, usize)> = Vec::with_capacity(n * tta_k);
+                for i in 0..n {
+                    let k_start = if have_p1 && !is_recentered[i] { 1 } else { 0 };
+                    for k in k_start..tta_k {
+                        jobs.push((i, k));
+                    }
+                }
+
+                let m = jobs.len();
+                let mut tta_batch = Array4::<f32>::zeros((m, t_len, p, p));
+                let mut tta_psf = if uses_psf_map {
+                    Some(Array4::<f32>::zeros((m, 2, p, p)))
+                } else {
+                    None
+                };
+                for (b_idx, &(i, k)) in jobs.iter().enumerate() {
+                    for t in 0..t_len {
+                        for y in 0..p {
+                            for x in 0..p {
+                                let (sy, sx) = d4_src_coords(y, x, p, k);
+                                tta_batch[[b_idx, t, y, x]] = work_batch[[i, t, sy, sx]];
+                            }
+                        }
+                    }
+                    if let (Some(dst_pm), Some(src_pm)) =
+                        (tta_psf.as_mut(), psf_map_in.as_ref())
+                    {
+                        for c in 0..2 {
+                            for y in 0..p {
+                                for x in 0..p {
+                                    let (sy, sx) = d4_src_coords(y, x, p, k);
+                                    dst_pm[[b_idx, c, y, x]] = src_pm[[i, c, sy, sx]];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let (raw_tta, ms_tta) = if m > 0 {
+                    if uses_psf_map {
+                        model_mgr.infer_psf_map_batch(&tta_batch, tta_psf.as_ref().unwrap())?
+                    } else {
+                        model_mgr.infer_batch(&tta_batch)?
+                    }
+                } else {
+                    (Vec::new(), 0.0)
+                };
+                total_ms += ms_tta;
+
+                // Invertierte Vorhersagen pro Stern sammeln (inkl. wiederverwendetem k=0 aus Pass 1)
+                let mut per_star: Vec<Vec<StarPrediction>> =
+                    vec![Vec::with_capacity(tta_k); n];
+                if let Some(ref p1) = pass1_preds {
+                    for i in 0..n {
+                        if !is_recentered[i] {
+                            per_star[i].push(p1[i]);
+                        }
+                    }
+                }
+                for (b_idx, &(i, k)) in jobs.iter().enumerate() {
+                    per_star[i].push(d4_invert_pred(raw_tta[b_idx], p, k));
+                }
+
+                let mut fused = Vec::with_capacity(n);
+                for inv_preds in &per_star {
+                    let count = inv_preds.len().max(1) as f32;
+                    let mut wx_sum = 0.0_f32;
+                    let mut wy_sum = 0.0_f32;
+                    let mut x_acc = 0.0_f32;
+                    let mut y_acc = 0.0_f32;
+                    let mut sx_acc = 0.0_f32;
+                    let mut sy_acc = 0.0_f32;
+
+                    for p_inv in inv_preds {
+                        let sx = p_inv.sigma_x.max(0.02);
+                        let sy = p_inv.sigma_y.max(0.02);
+                        let wx = 1.0 / (sx * sx);
+                        let wy = 1.0 / (sy * sy);
+                        wx_sum += wx;
+                        wy_sum += wy;
+                        x_acc += p_inv.x * wx;
+                        y_acc += p_inv.y * wy;
+                        sx_acc += sx;
+                        sy_acc += sy;
+                    }
+                    let mean_x = x_acc / wx_sum.max(1e-6);
+                    let mean_y = y_acc / wy_sum.max(1e-6);
+                    let mean_sx = sx_acc / count;
+                    let mean_sy = sy_acc / count;
+
+                    // Epistemic Variance über die K Drehungen/Spiegelungen:
+                    // Einigkeit -> minimale Unsicherheit; Cosmic Ray/Artefakt -> Sigma steigt automatisch!
+                    let mut var_x = 0.0_f32;
+                    let mut var_y = 0.0_f32;
+                    for p_inv in inv_preds {
+                        let dx = p_inv.x - mean_x;
+                        let dy = p_inv.y - mean_y;
+                        var_x += dx * dx;
+                        var_y += dy * dy;
+                    }
+                    var_x /= count;
+                    var_y /= count;
+
+                    fused.push(StarPrediction {
+                        x: mean_x,
+                        y: mean_y,
+                        sigma_x: (mean_sx * mean_sx + var_x).sqrt(),
+                        sigma_y: (mean_sy * mean_sy + var_y).sqrt(),
+                    });
+                }
+                fused
+            } else if pass_mode == InferencePassMode::ReCenter2Pass && !recentered_indices.is_empty()
+            {
+                // Nur die tatsächlich verschobenen Sterne im 2. Pass neu bewerten
+                let m = recentered_indices.len();
+                let mut sub_batch = Array4::<f32>::zeros((m, t_len, p, p));
+                let mut sub_psf = if uses_psf_map {
+                    Some(Array4::<f32>::zeros((m, 2, p, p)))
+                } else {
+                    None
+                };
+                for (j, &orig_i) in recentered_indices.iter().enumerate() {
+                    for t in 0..t_len {
+                        for y in 0..p {
+                            for x in 0..p {
+                                sub_batch[[j, t, y, x]] = work_batch[[orig_i, t, y, x]];
+                            }
+                        }
+                    }
+                    if let (Some(dst_pm), Some(src_pm)) = (sub_psf.as_mut(), psf_map_in.as_ref()) {
+                        for c in 0..2 {
+                            for y in 0..p {
+                                for x in 0..p {
+                                    dst_pm[[j, c, y, x]] = src_pm[[orig_i, c, y, x]];
+                                }
+                            }
+                        }
+                    }
+                }
+                let (p2, ms2) = if uses_psf_map {
+                    model_mgr.infer_psf_map_batch(&sub_batch, sub_psf.as_ref().unwrap())?
+                } else {
+                    model_mgr.infer_batch(&sub_batch)?
+                };
+                total_ms += ms2;
+                let mut merged = pass1_preds.unwrap();
+                for (j, &orig_i) in recentered_indices.iter().enumerate() {
+                    merged[orig_i] = p2[j];
+                }
+                merged
+            } else {
+                pass1_preds.unwrap()
+            };
+
+            (final_preds, None, total_ms)
         };
 
         for (i, (slot, (pred, &(ox, oy)))) in self
@@ -1085,5 +1363,153 @@ impl StarOrchestrator {
             pulse_ra_ms: 0,
             pulse_dec_ms: 0,
         }))
+    }
+}
+
+/// Verlustfreie D4-Symmetrie-Quellkoordinaten `(src_y, src_x)` für Zielpixel `(y, x)` auf `p×p`.
+/// `k = 0..4`: 0°, 90° CW, 180°, 270° CW; `k = 4..8`: Flip-H, Flip-V, Transponiert, Anti-Transponiert.
+#[inline]
+fn d4_src_coords(y: usize, x: usize, p: usize, k: usize) -> (usize, usize) {
+    let m = p - 1;
+    match k & 7 {
+        0 => (y, x),             // Identität
+        1 => (m - x, y),         // 90° CW: (x, y) -> (m - y, x)
+        2 => (m - y, m - x),     // 180°
+        3 => (x, m - y),         // 270° CW
+        4 => (y, m - x),         // Flip Horizontal
+        5 => (m - y, x),         // Flip Vertikal
+        6 => (x, y),             // Transponiert
+        _ => (m - x, m - y),     // Anti-Transponiert
+    }
+}
+
+/// Transformiert eine Vorhersage `(x, y, sigma_x, sigma_y)` aus dem k-ten D4-View exakt zurück
+/// ins Original-Patch-Koordinatensystem `[0 .. p-1]`.
+#[inline]
+fn d4_invert_pred(pred: StarPrediction, p: usize, k: usize) -> StarPrediction {
+    let m = (p - 1) as f32;
+    let (x, y, sx, sy) = match k & 7 {
+        0 => (pred.x, pred.y, pred.sigma_x, pred.sigma_y),
+        1 => (pred.y, m - pred.x, pred.sigma_y, pred.sigma_x),
+        2 => (m - pred.x, m - pred.y, pred.sigma_x, pred.sigma_y),
+        3 => (m - pred.y, pred.x, pred.sigma_y, pred.sigma_x),
+        4 => (m - pred.x, pred.y, pred.sigma_x, pred.sigma_y),
+        5 => (pred.x, m - pred.y, pred.sigma_x, pred.sigma_y),
+        6 => (pred.y, pred.x, pred.sigma_y, pred.sigma_x),
+        _ => (m - pred.y, m - pred.x, pred.sigma_y, pred.sigma_x),
+    };
+    StarPrediction {
+        x,
+        y,
+        sigma_x: sx,
+        sigma_y: sy,
+    }
+}
+
+/// Verschiebt einen gespeicherten Historien-Patch um `(+shift_x, +shift_y)` (neues ROI-Origin minus altes).
+fn shift_patch_integer(src: &[f32], p: usize, shift_x: isize, shift_y: isize, dst: &mut [f32]) {
+    let pi = p as isize;
+    for y in 0..p {
+        let sy = y as isize + shift_y;
+        let row = y * p;
+        if sy < 0 || sy >= pi {
+            for x in 0..p {
+                dst[row + x] = 0.0;
+            }
+            continue;
+        }
+        let srow = (sy as usize) * p;
+        for x in 0..p {
+            let sx = x as isize + shift_x;
+            if sx < 0 || sx >= pi {
+                dst[row + x] = 0.0;
+            } else {
+                dst[row + x] = src[srow + sx as usize];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn d4_symmetry_roundtrip_exact() {
+        let p = 16usize;
+        let true_x = 3.3_f32;
+        let true_y = 1.7_f32;
+        let mut src = vec![0.0_f32; p * p];
+        // Asymmetrischer Subpixel-Gauss-Stern bei (3.3, 1.7)
+        for y in 0..p {
+            for x in 0..p {
+                let dx = x as f32 - true_x;
+                let dy = y as f32 - true_y;
+                src[y * p + x] = (-0.5 * (dx * dx / 1.44 + dy * dy / 2.25)).exp();
+            }
+        }
+
+        for k in 0..8 {
+            let mut sum = 0.0_f32;
+            let mut cx = 0.0_f32;
+            let mut cy = 0.0_f32;
+            for y in 0..p {
+                for x in 0..p {
+                    let (sy, sx) = d4_src_coords(y, x, p, k);
+                    let v = src[sy * p + sx];
+                    sum += v;
+                    cx += x as f32 * v;
+                    cy += y as f32 * v;
+                }
+            }
+            let pred_k = StarPrediction {
+                x: cx / sum,
+                y: cy / sum,
+                sigma_x: if matches!(k, 1 | 3 | 6 | 7) { 0.08 } else { 0.04 },
+                sigma_y: if matches!(k, 1 | 3 | 6 | 7) { 0.04 } else { 0.08 },
+            };
+            let inv = d4_invert_pred(pred_k, p, k);
+            // Referenz-Schwerpunkt im Original (k = 0)
+            let ref_p = d4_invert_pred(
+                StarPrediction {
+                    x: {
+                        let mut s = 0.0;
+                        let mut c = 0.0;
+                        for y in 0..p {
+                            for x in 0..p {
+                                s += src[y * p + x];
+                                c += x as f32 * src[y * p + x];
+                            }
+                        }
+                        c / s
+                    },
+                    y: {
+                        let mut s = 0.0;
+                        let mut c = 0.0;
+                        for y in 0..p {
+                            for x in 0..p {
+                                s += src[y * p + x];
+                                c += y as f32 * src[y * p + x];
+                            }
+                        }
+                        c / s
+                    },
+                    sigma_x: 0.04,
+                    sigma_y: 0.08,
+                },
+                p,
+                0,
+            );
+            assert!(
+                (inv.x - ref_p.x).abs() < 1e-5 && (inv.y - ref_p.y).abs() < 1e-5,
+                "D4 k={k} mismatch: inv=({}, {}) vs ref=({}, {})",
+                inv.x,
+                inv.y,
+                ref_p.x,
+                ref_p.y
+            );
+            assert!((inv.sigma_x - 0.04).abs() < 1e-6);
+            assert!((inv.sigma_y - 0.08).abs() < 1e-6);
+        }
     }
 }

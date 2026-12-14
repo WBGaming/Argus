@@ -22,6 +22,10 @@ pub struct LiveViewport {
     psf_std_tex: Option<egui::TextureHandle>,
     psf_meta: Option<(usize, usize, usize)>,
     zoom_tex: Option<egui::TextureHandle>,
+    /// Anteil gesättigter Pixel (>=98.5% Max-ADU) im letzten Frame (0.0..=1.0)
+    last_saturated_frac: f32,
+    /// Normalisierter Median-Helligkeitswert des letzten Frames (0.0..=1.0)
+    last_median_norm: f32,
 }
 
 impl LiveViewport {
@@ -36,6 +40,8 @@ impl LiveViewport {
             psf_std_tex: None,
             psf_meta: None,
             zoom_tex: None,
+            last_saturated_frac: 0.0,
+            last_median_norm: 0.0,
         }
     }
 
@@ -125,8 +131,10 @@ impl LiveViewport {
     }
 
     pub fn update_frame(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
-        let color_img = build_color_image(frame, self.auto_stretch);
+        let (color_img, sat_frac, med_norm) = build_color_image(frame, self.auto_stretch);
         self.frame_size = [frame.width, frame.height];
+        self.last_saturated_frac = sat_frac;
+        self.last_median_norm = med_norm;
 
         if let Some(tex) = &mut self.texture {
             tex.set(color_img, egui::TextureOptions::LINEAR);
@@ -352,6 +360,43 @@ impl LiveViewport {
             painter.line_segment(
                 [egui::pos2(p_screen.x, p_screen.y + gap), egui::pos2(p_screen.x, p_screen.y + arm)],
                 egui::Stroke::new(1.5, sel_col),
+            );
+        }
+
+        // Warnhinweis bei überbelichtetem / gesättigtem Sensor (z.B. Tageslicht-Test ohne Kappe)
+        if self.last_saturated_frac >= 0.25 || self.last_median_norm >= 0.88 {
+            let pct = (self.last_saturated_frac * 100.0).round().clamp(0.0, 100.0);
+            let warn_txt = if is_de() {
+                format!(
+                    "⚠ Sensor überbelichtet ({pct:.0} % geclippt) — Belichtung oder Gain reduzieren"
+                )
+            } else {
+                format!(
+                    "⚠ Sensor saturated ({pct:.0}% clipped) — reduce exposure or gain"
+                )
+            };
+            let pill_w = 430.0_f32.min((rect.width() - 16.0).max(180.0));
+            let pill_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.min.y + 44.0),
+                egui::vec2(pill_w, 24.0),
+            );
+            painter.rect_filled(
+                pill_rect,
+                5.0,
+                egui::Color32::from_rgba_unmultiplied(45, 28, 10, 220),
+            );
+            painter.rect_stroke(
+                pill_rect,
+                5.0,
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(235, 180, 75)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                pill_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                warn_txt,
+                egui::FontId::proportional(11.5),
+                egui::Color32::from_rgb(255, 215, 120),
             );
         }
 
@@ -843,16 +888,31 @@ fn build_heatmap_image(vals: &[f32], p: usize, variance_palette: bool) -> egui::
     egui::ColorImage::new([p, p], pixels)
 }
 
-fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> egui::ColorImage {
+fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> (egui::ColorImage, f32, f32) {
     let inv_max = 1.0 / (frame.max_adu.max(1) as f32);
 
-    let (c0, m) = if auto_stretch {
-        let mut s = Vec::with_capacity(frame.pixels.len() / 64 + 1);
-        for &px in frame.pixels.iter().step_by(64) {
-            s.push((px as f32 * inv_max).clamp(0.0, 1.0));
+    let mut s = Vec::with_capacity(frame.pixels.len() / 64 + 1);
+    let mut sat_count = 0usize;
+    for &px in frame.pixels.iter().step_by(64) {
+        let v = (px as f32 * inv_max).clamp(0.0, 1.0);
+        if v >= 0.985 {
+            sat_count += 1;
         }
-        s.sort_unstable_by(|a, b| a.total_cmp(b));
-        let med = s[s.len() / 2];
+        s.push(v);
+    }
+    let sat_frac = if s.is_empty() {
+        0.0
+    } else {
+        sat_count as f32 / s.len() as f32
+    };
+    s.sort_unstable_by(|a, b| a.total_cmp(b));
+    let med = if s.is_empty() { 0.0 } else { s[s.len() / 2] };
+
+    // Bei stark überbelichteten / komplett gesättigten Bildern (z.B. Tageslicht-Test ohne Kappe)
+    // darf STF den Median (1.0 = Weiß) NICHT auf target_bg (0.14 = Dunkelgrau) herunterdrücken!
+    let effective_stretch = auto_stretch && med < 0.85 && sat_frac < 0.45;
+
+    let (c0, m) = if effective_stretch {
         let mut dev: Vec<f32> = s.iter().map(|&v| (v - med).abs()).collect();
         dev.sort_unstable_by(|a, b| a.total_cmp(b));
         let mad = (dev[dev.len() / 2] * 1.4826).max(1e-4);
@@ -874,7 +934,7 @@ fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> egui::ColorImag
         .par_iter()
         .map(|&px| {
             let norm = (px as f32 * inv_max).clamp(0.0, 1.0);
-            let out = if auto_stretch {
+            let out = if effective_stretch {
                 let x = ((norm - c0) * inv_range).clamp(0.0, 1.0);
                 (((m - 1.0) * x) / ((2.0 * m - 1.0) * x - m)).clamp(0.0, 1.0)
             } else {
@@ -884,5 +944,9 @@ fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> egui::ColorImag
         })
         .collect();
 
-    egui::ColorImage::new([frame.width, frame.height], pixels)
+    (
+        egui::ColorImage::new([frame.width, frame.height], pixels),
+        sat_frac,
+        med,
+    )
 }

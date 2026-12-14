@@ -1,6 +1,7 @@
 use crate::hardware::{
     CameraBackend, CameraConnectTarget, CameraFrame, CameraInfo, DiscoveredAlpacaDevice,
-    ascom_com::AscomComCamera, indi::IndiCamera, zwo_asi::ZwoAsiCamera,
+    ascom_com::AscomComCamera, indi::IndiCamera, playerone::PlayerOneCamera, qhyccd::QhyCcdCamera,
+    svbony::SvbonyCamera, touptek::ToupTekCamera, zwo_asi::ZwoAsiCamera,
 };
 use anyhow::{Context, Result, anyhow};
 use reqwest::blocking::Client;
@@ -335,6 +336,10 @@ impl CameraBackend for AlpacaCamera {
         let pixel_size_um: f64 = self.get_val("pixelsizex").unwrap_or(2.9);
         let max_adu: u32 = self.get_val("maxadu").unwrap_or(65535);
         let can_pulse_guide: bool = self.get_val("canpulseguide").unwrap_or(true);
+        let max_bin_x: u16 = self.get_val("maxbinx").unwrap_or(4);
+        let max_bin_y: u16 = self.get_val("maxbiny").unwrap_or(max_bin_x);
+        let max_bin = max_bin_x.min(max_bin_y).clamp(1, 4);
+        let supported_bins: Vec<u16> = (1..=max_bin).collect();
         let gain_min: Option<i32> = self.get_val("gainmin").ok();
         let gain_max: Option<i32> = self.get_val("gainmax").ok();
 
@@ -362,6 +367,7 @@ impl CameraBackend for AlpacaCamera {
             max_adu,
             bin_x: eff_bin,
             bin_y: eff_bin,
+            supported_bins,
             gain,
             gain_min,
             gain_max,
@@ -739,6 +745,26 @@ impl CameraWorker {
                                 binning,
                                 gain,
                             } => Ok(Box::new(ZwoAsiCamera::new(camera_index, binning, gain))),
+                            CameraConnectTarget::QhyNative {
+                                camera_index,
+                                binning,
+                                gain,
+                            } => Ok(Box::new(QhyCcdCamera::new(camera_index, binning, gain))),
+                            CameraConnectTarget::PlayerOneNative {
+                                camera_index,
+                                binning,
+                                gain,
+                            } => Ok(Box::new(PlayerOneCamera::new(camera_index, binning, gain))),
+                            CameraConnectTarget::ToupTekNative {
+                                camera_index,
+                                binning,
+                                gain,
+                            } => Ok(Box::new(ToupTekCamera::new(camera_index, binning, gain))),
+                            CameraConnectTarget::SvbonyNative {
+                                camera_index,
+                                binning,
+                                gain,
+                            } => Ok(Box::new(SvbonyCamera::new(camera_index, binning, gain))),
                         };
 
                         match backend_res.and_then(|mut b| {

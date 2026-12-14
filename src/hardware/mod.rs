@@ -2,7 +2,12 @@ pub mod alpaca;
 pub mod ascom_com;
 pub mod indi;
 pub mod nina_bridge;
+pub mod playerone;
+pub mod qhyccd;
+pub mod rotator;
+pub mod svbony;
 pub mod telescope;
+pub mod touptek;
 pub mod zwo_asi;
 
 use anyhow::Result;
@@ -16,6 +21,10 @@ pub enum CameraProtocol {
     AscomCom,
     Indi,
     ZwoNative,
+    QhyNative,
+    PlayerOneNative,
+    ToupTekNative,
+    SvbonyNative,
 }
 
 impl CameraProtocol {
@@ -25,6 +34,10 @@ impl CameraProtocol {
             Self::AscomCom => "ascom_com",
             Self::Indi => "indi",
             Self::ZwoNative => "zwo_native",
+            Self::QhyNative => "qhy_native",
+            Self::PlayerOneNative => "playerone_native",
+            Self::ToupTekNative => "touptek_native",
+            Self::SvbonyNative => "svbony_native",
         }
     }
 
@@ -33,6 +46,10 @@ impl CameraProtocol {
             "ascom_com" | "ascom" | "com" => Self::AscomCom,
             "indi" => Self::Indi,
             "zwo_native" | "zwo" | "asi" => Self::ZwoNative,
+            "qhy_native" | "qhy" | "qhyccd" => Self::QhyNative,
+            "playerone_native" | "playerone" | "poa" => Self::PlayerOneNative,
+            "touptek_native" | "touptek" | "toupcam" | "omegon" | "altair" => Self::ToupTekNative,
+            "svbony_native" | "svbony" | "svb" => Self::SvbonyNative,
             _ => Self::Alpaca,
         }
     }
@@ -42,7 +59,11 @@ impl CameraProtocol {
             Self::Alpaca => "ASCOM Alpaca",
             Self::AscomCom => "ASCOM COM (Windows)",
             Self::Indi => "INDI (TCP/XML)",
-            Self::ZwoNative => crate::ui::i18n::t("ZWO ASI (Native USB)", "ZWO ASI (Nativ USB)"),
+            Self::ZwoNative => "ZWO ASI (USB)",
+            Self::QhyNative => "QHYCCD (USB)",
+            Self::PlayerOneNative => "Player One (USB)",
+            Self::ToupTekNative => "ToupTek / Omegon / Altair",
+            Self::SvbonyNative => "SVBONY (USB)",
         }
     }
 }
@@ -109,6 +130,26 @@ pub enum CameraConnectTarget {
         binning: u16,
         gain: Option<i32>,
     },
+    QhyNative {
+        camera_index: u32,
+        binning: u16,
+        gain: Option<i32>,
+    },
+    PlayerOneNative {
+        camera_index: u32,
+        binning: u16,
+        gain: Option<i32>,
+    },
+    ToupTekNative {
+        camera_index: u32,
+        binning: u16,
+        gain: Option<i32>,
+    },
+    SvbonyNative {
+        camera_index: u32,
+        binning: u16,
+        gain: Option<i32>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +178,7 @@ pub struct CameraInfo {
     pub max_adu: u32,
     pub bin_x: u16,
     pub bin_y: u16,
+    pub supported_bins: Vec<u16>,
     pub gain: Option<i32>,
     pub gain_min: Option<i32>,
     pub gain_max: Option<i32>,
@@ -228,6 +270,18 @@ pub struct DiscoveredZwoCamera {
     pub has_st4: bool,
     pub is_color: bool,
     pub is_usb3: bool,
+    pub supported_bins: Vec<u16>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredNativeCamera {
+    pub index: u32,
+    pub name: String,
+    pub width: usize,
+    pub height: usize,
+    pub pixel_size_um: f64,
+    pub has_st4: bool,
+    pub supported_bins: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -236,10 +290,19 @@ pub struct DiscoveryReport {
     pub alpaca_mounts: Vec<DiscoveredAlpacaDevice>,
     pub com_cameras: Vec<DiscoveredComDriver>,
     pub com_mounts: Vec<DiscoveredComDriver>,
+    pub com_rotators: Vec<DiscoveredComDriver>,
     pub indi_cameras: Vec<DiscoveredIndiDevice>,
     pub indi_mounts: Vec<DiscoveredIndiDevice>,
     pub zwo_cameras: Vec<DiscoveredZwoCamera>,
     pub zwo_sdk_status: String,
+    pub qhy_cameras: Vec<DiscoveredNativeCamera>,
+    pub qhy_sdk_status: String,
+    pub poa_cameras: Vec<DiscoveredNativeCamera>,
+    pub poa_sdk_status: String,
+    pub touptek_cameras: Vec<DiscoveredNativeCamera>,
+    pub touptek_sdk_status: String,
+    pub svb_cameras: Vec<DiscoveredNativeCamera>,
+    pub svb_sdk_status: String,
     pub notes: Vec<String>,
 }
 
@@ -306,21 +369,43 @@ impl HardwareDiscoveryWorker {
                         // 2) Windows ASCOM COM Registry
                         report.com_cameras = ascom_com::enumerate_ascom_drivers("Camera");
                         report.com_mounts = ascom_com::enumerate_ascom_drivers("Telescope");
+                        report.com_rotators = ascom_com::enumerate_ascom_drivers("Rotator");
 
-                        // 2b) Native ZWO ASI USB Kameras (ASI120MM, 290MM, 220MM, etc.)
+                        // 2b) Native USB-SDKs (ZWO ASI, QHYCCD, Player One, ToupTek/Omegon/Altair, SVBONY)
                         report.zwo_sdk_status = zwo_asi::sdk_status_label();
-                        match zwo_asi::enumerate_zwo_cameras() {
-                            Ok(zwo) => {
-                                report
-                                    .notes
-                                    .push(format!("ZWO Nativ: {} Kamera(s)", zwo.len()));
-                                report.zwo_cameras = zwo;
-                            }
-                            Err(_) => {
-                                report
-                                    .notes
-                                    .push("ZWO Nativ: SDK-DLL nicht gefunden".into());
-                            }
+                        if let Ok(zwo) = zwo_asi::enumerate_zwo_cameras() {
+                            report
+                                .notes
+                                .push(format!("ZWO Native: {} camera(s)", zwo.len()));
+                            report.zwo_cameras = zwo;
+                        }
+                        report.qhy_sdk_status = qhyccd::sdk_status_label();
+                        if let Ok(qhy) = qhyccd::enumerate_qhy_cameras() {
+                            report
+                                .notes
+                                .push(format!("QHYCCD Native: {} camera(s)", qhy.len()));
+                            report.qhy_cameras = qhy;
+                        }
+                        report.poa_sdk_status = playerone::sdk_status_label();
+                        if let Ok(poa) = playerone::enumerate_poa_cameras() {
+                            report
+                                .notes
+                                .push(format!("Player One Native: {} camera(s)", poa.len()));
+                            report.poa_cameras = poa;
+                        }
+                        report.touptek_sdk_status = touptek::sdk_status_label();
+                        if let Ok(tt) = touptek::enumerate_touptek_cameras() {
+                            report
+                                .notes
+                                .push(format!("ToupTek Native: {} camera(s)", tt.len()));
+                            report.touptek_cameras = tt;
+                        }
+                        report.svb_sdk_status = svbony::sdk_status_label();
+                        if let Ok(svb) = svbony::enumerate_svb_cameras() {
+                            report
+                                .notes
+                                .push(format!("SVBONY Native: {} camera(s)", svb.len()));
+                            report.svb_cameras = svb;
                         }
 
                         // 3) INDI TCP Server (kurzer Timeout, falls kein Server lÃ¤uft)

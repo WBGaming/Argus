@@ -19,6 +19,9 @@ use crate::control::kalman::{DecGuideMode, GuideController};
 use crate::control::ppec::{AdaptivePpec, MountProfile, PostSlewPeMode};
 use crate::hardware::alpaca::{CameraCmd, CameraEvent, CameraWorker};
 use crate::hardware::nina_bridge::{NinaBridge, NinaCmd, SettleParams};
+use crate::hardware::rotator::{
+    RotatorCmd, RotatorConnectTarget, RotatorEvent, RotatorProtocol, RotatorState, RotatorWorker,
+};
 use crate::hardware::telescope::{MountCmd, MountEvent, MountState, MountWorker};
 use crate::hardware::{
     CameraConnectTarget, CameraFrame, CameraInfo, CameraProtocol, DiscoveryCmd, DiscoveryEvent,
@@ -489,7 +492,11 @@ pub struct ArgusApp {
     // Hardware-Protokolle & Multi-Protokoll-Erkennung (Alpaca, ASCOM COM, INDI, ST-4)
     camera_protocol: CameraProtocol,
     mount_protocol: MountProtocol,
+    rotator_protocol: RotatorProtocol,
+    rotator_worker: RotatorWorker,
+    rotator_state: RotatorState,
     gain_input: i32,
+    cam_param_warning: Option<String>,
     discovery_worker: HardwareDiscoveryWorker,
     discovery: DiscoveryReport,
     discovery_scanning: bool,
@@ -649,6 +656,7 @@ impl ArgusApp {
         let mount_device = cfg.hardware.mount_device_number;
         let camera_protocol = CameraProtocol::from_str_lossy(&cfg.hardware.camera_driver);
         let mount_protocol = MountProtocol::from_str_lossy(&cfg.hardware.mount_driver);
+        let rotator_protocol = RotatorProtocol::from_str_lossy(&cfg.hardware.rotator_driver);
         let gain_input = cfg.hardware.camera_gain.unwrap_or(100);
 
         let cloud_hub = Arc::new(Mutex::new(CloudHubState::default()));
@@ -683,7 +691,11 @@ impl ArgusApp {
             auto_pier_flip: true,
             camera_protocol,
             mount_protocol,
+            rotator_protocol,
+            rotator_worker: RotatorWorker::spawn(),
+            rotator_state: RotatorState::default(),
             gain_input,
+            cam_param_warning: None,
             discovery_worker,
             discovery: DiscoveryReport::default(),
             discovery_scanning: true,
@@ -756,9 +768,58 @@ impl ArgusApp {
         }
     }
 
+    fn current_rotator_deg(&self) -> f64 {
+        match self.rotator_protocol {
+            RotatorProtocol::Manual => self.cfg.hardware.manual_rotator_deg.rem_euclid(360.0),
+            RotatorProtocol::Alpaca | RotatorProtocol::AscomCom if self.rotator_state.connected => {
+                self.rotator_state.position_deg
+            }
+            _ => self.calib_matrix.cal_rotator_deg,
+        }
+    }
+
+    /// Effektive Kalibrierungsmatrix: Bei aktivem OAG-Modus und verbundenem/manuellem Rotator
+    /// werden `east_unit` und `north_unit` live um `Δθ = ±(cur_rotator - cal_rotator)` mitgedreht.
+    /// Bei klassischem Leitfernrohr (OAG-Modus aus) bleibt die Matrix unverändert.
+    fn active_calib_matrix(&self) -> CalibMatrix {
+        if !self.cfg.hardware.oag_rotator_mode {
+            return self.calib_matrix;
+        }
+        let has_angle = self.rotator_protocol == RotatorProtocol::Manual
+            || (matches!(
+                self.rotator_protocol,
+                RotatorProtocol::Alpaca | RotatorProtocol::AscomCom
+            ) && self.rotator_state.connected);
+        if has_angle {
+            self.calib_matrix.rotated_for_oag(
+                self.current_rotator_deg(),
+                self.cfg.hardware.rotator_reverse,
+            )
+        } else {
+            self.calib_matrix
+        }
+    }
+
+    fn poll_rotator_events(&mut self) {
+        while let Ok(ev) = self.rotator_worker.rx.try_recv() {
+            match ev {
+                RotatorEvent::State(st) => {
+                    self.rotator_state = st;
+                }
+                RotatorEvent::Disconnected => {
+                    self.rotator_state = RotatorState::default();
+                }
+                RotatorEvent::Error(e) => {
+                    self.status_line = format!("Rotator: {e}");
+                }
+            }
+        }
+    }
+
     fn save_config(&mut self) {
         self.cfg.hardware.camera_driver = self.camera_protocol.as_str().into();
         self.cfg.hardware.mount_driver = self.mount_protocol.as_str().into();
+        self.cfg.hardware.rotator_driver = self.rotator_protocol.as_str().into();
         self.cfg.hardware.mount_alpaca_url = self.mount_url.clone();
         self.cfg.hardware.mount_device_number = self.mount_device;
         self.cfg.guiding.dec_backlash_ms = self.controller.params.dec_backlash_ms;
@@ -816,6 +877,26 @@ impl ArgusApp {
                 gain: self.cfg.hardware.camera_gain,
             },
             CameraProtocol::ZwoNative => CameraConnectTarget::ZwoNative {
+                camera_index: self.cfg.hardware.zwo_camera_index,
+                binning: self.cfg.hardware.camera_binning,
+                gain: self.cfg.hardware.camera_gain,
+            },
+            CameraProtocol::QhyNative => CameraConnectTarget::QhyNative {
+                camera_index: self.cfg.hardware.zwo_camera_index,
+                binning: self.cfg.hardware.camera_binning,
+                gain: self.cfg.hardware.camera_gain,
+            },
+            CameraProtocol::PlayerOneNative => CameraConnectTarget::PlayerOneNative {
+                camera_index: self.cfg.hardware.zwo_camera_index,
+                binning: self.cfg.hardware.camera_binning,
+                gain: self.cfg.hardware.camera_gain,
+            },
+            CameraProtocol::ToupTekNative => CameraConnectTarget::ToupTekNative {
+                camera_index: self.cfg.hardware.zwo_camera_index,
+                binning: self.cfg.hardware.camera_binning,
+                gain: self.cfg.hardware.camera_gain,
+            },
+            CameraProtocol::SvbonyNative => CameraConnectTarget::SvbonyNative {
                 camera_index: self.cfg.hardware.zwo_camera_index,
                 binning: self.cfg.hardware.camera_binning,
                 gain: self.cfg.hardware.camera_gain,
@@ -1332,6 +1413,7 @@ impl ArgusApp {
         self.controller.params.dec_backlash_ms = rep.dec_backlash_ms;
         self.controller.seed_pa_drift(rep.dec_drift_arcsec_min);
         self.calib_matrix = rep.matrix;
+        self.calib_matrix.cal_rotator_deg = self.current_rotator_deg();
 
         self.ppec
             .set_periods(rep.fast_pe_period_s, rep.slow_pe_period_s);
@@ -1616,7 +1698,7 @@ impl ArgusApp {
         }
     }
 
-    fn poll_nina_commands(&mut self) {
+    fn poll_nina_commands(&mut self, ctx: &egui::Context) {
         while let Ok(cmd) = self.nina_bridge.rx.try_recv() {
             match cmd {
                 NinaCmd::StartLoop => {
@@ -1628,7 +1710,10 @@ impl ArgusApp {
                         });
                     }
                 }
-                NinaCmd::StartGuide { settle } => {
+                NinaCmd::StartGuide {
+                    settle,
+                    recalibrate: _,
+                } => {
                     self.paused = false;
                     if self.looping
                         && !self.mount_state.slewing
@@ -1753,6 +1838,132 @@ impl ArgusApp {
                         );
                     }
                 }
+                NinaCmd::SetExposureMs(ms) => {
+                    self.exposure_s = (ms as f64 / 1000.0).clamp(0.001, 10.0);
+                    self.sync_dark_for_current_exposure();
+                    if self.looping {
+                        let _ = self.cam_worker.tx.send(CameraCmd::SetLooping {
+                            active: true,
+                            exposure_s: self.exposure_s,
+                        });
+                    }
+                }
+                NinaCmd::SetGuideOutputEnabled(en) => {
+                    self.controller.params.enabled = en;
+                }
+                NinaCmd::FlipCalibration => {
+                    self.calib_matrix.cal_pier_side =
+                        if self.calib_matrix.cal_pier_side == 0 { 1 } else { 0 };
+                    self.nina_bridge.broadcast_calibration_flipped();
+                    self.status_line = t(
+                        "PHD2 API: Calibration flipped for Meridian Flip",
+                        "PHD2-API: Kalibrierung für Meridian-Flip gespiegelt",
+                    )
+                    .into();
+                }
+                NinaCmd::ClearCalibration => {
+                    self.calib_matrix = CalibMatrix::default();
+                    self.status_line = t(
+                        "PHD2 API: Calibration cleared",
+                        "PHD2-API: Kalibrierung zurückgesetzt",
+                    )
+                    .into();
+                }
+                NinaCmd::SetLockPosition { x, y, exact: _ } => {
+                    if let Some(slot) = self.orchestrator.slots.first() {
+                        let dx = x as f32 - slot.anchor_x;
+                        let dy = y as f32 - slot.anchor_y;
+                        self.orchestrator.apply_dither(dx, dy);
+                    }
+                }
+                NinaCmd::SetLockShiftEnabled(en) => {
+                    if !en {
+                        self.comet_tracker = None;
+                    }
+                }
+                NinaCmd::SetLockShiftParams {
+                    rate_x,
+                    rate_y,
+                    units,
+                    axes: _,
+                } => {
+                    // Konvertiert arcsec/hr oder pixels/hr direkt in px/s für Argus Comet Tracking
+                    let ps = self.plate_scale().max(0.05);
+                    let (vx_px_s, vy_px_s) = if units.to_ascii_lowercase().contains("pixel") {
+                        (rate_x / 3600.0, rate_y / 3600.0)
+                    } else {
+                        ((rate_x / ps) / 3600.0, (rate_y / ps) / 3600.0)
+                    };
+                    if let Some(ref mut ct) = self.comet_tracker {
+                        ct.vx_px_s = vx_px_s;
+                        ct.vy_px_s = vy_px_s;
+                    }
+                    self.status_line = format!(
+                        "PHD2 API Lock-Shift: ({vx_px_s:+.4}, {vy_px_s:+.4}) px/s"
+                    );
+                }
+                NinaCmd::SetDecGuideMode(mode) => {
+                    let m = mode.to_ascii_lowercase();
+                    if m == "off" {
+                        self.controller.params.aggression_dec = 0.0;
+                    } else if self.controller.params.aggression_dec <= 0.01 {
+                        self.controller.params.aggression_dec = 0.70;
+                    }
+                }
+                NinaCmd::GuidePulse {
+                    direction,
+                    duration_ms,
+                } => {
+                    let dir = match direction.to_ascii_uppercase().as_str() {
+                        "N" | "NORTH" => Some((false, 0u8)),
+                        "S" | "SOUTH" => Some((false, 1u8)),
+                        "E" | "EAST" => Some((true, 2u8)),
+                        "W" | "WEST" => Some((true, 3u8)),
+                        _ => None,
+                    };
+                    if let Some((is_ra, code)) = dir {
+                        if self.mount_protocol == MountProtocol::OnCameraSt4 {
+                            let _ = self.cam_worker.tx.send(CameraCmd::PulseGuide {
+                                ra_dir: if is_ra { Some(code) } else { None },
+                                ra_ms: if is_ra { duration_ms } else { 0 },
+                                dec_dir: if !is_ra { Some(code) } else { None },
+                                dec_ms: if !is_ra { duration_ms } else { 0 },
+                            });
+                        } else if self.mount_state.connected {
+                            let _ = self.mount_worker.tx.send(MountCmd::PulseGuide {
+                                ra_dir: if is_ra { Some(code) } else { None },
+                                ra_ms: if is_ra { duration_ms } else { 0 },
+                                dec_dir: if !is_ra { Some(code) } else { None },
+                                dec_ms: if !is_ra { duration_ms } else { 0 },
+                            });
+                        }
+                    }
+                }
+                NinaCmd::SetAlgoParam { axis, name, value } => {
+                    if name.eq_ignore_ascii_case("aggressiveness") {
+                        let frac = if value > 1.0 { value / 100.0 } else { value }.clamp(0.0, 1.0);
+                        if axis == "dec" {
+                            self.controller.params.aggression_dec = frac;
+                        } else {
+                            self.controller.params.aggression_ra = frac;
+                        }
+                    } else if name.eq_ignore_ascii_case("minmove") {
+                        self.controller.params.min_move_arcsec =
+                            (value * self.plate_scale()).clamp(0.02, 2.0);
+                    }
+                }
+                NinaCmd::SaveImage => {
+                    self.status_line = t(
+                        "PHD2 API: save_image requested (logs/argus_saved.fits)",
+                        "PHD2-API: save_image angefordert (logs/argus_saved.fits)",
+                    )
+                    .into();
+                }
+                NinaCmd::Shutdown => {
+                    self.orchestrator.stop();
+                    self.looping = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         }
 
@@ -1770,6 +1981,39 @@ impl ArgusApp {
             size,
             self.exposure_s,
         );
+        let cam_name = self
+            .cam_info
+            .as_ref()
+            .map(|c| c.name.as_str())
+            .unwrap_or("Argus Guide Camera");
+        let mount_name = if self.mount_state.connected {
+            self.mount_state.name.as_str()
+        } else {
+            "Argus PulseGuide"
+        };
+        let lock_pos = self
+            .orchestrator
+            .slots
+            .first()
+            .map(|s| (s.anchor_x as f64, s.anchor_y as f64));
+        let pier = match self.mount_state.side_of_pier {
+            1 => "West",
+            _ => "East",
+        };
+        self.nina_bridge.sync_extended(
+            self.calib_matrix.valid || self.orchestrator.active,
+            self.settling.is_some(),
+            self.controller.params.enabled,
+            self.cam_info.as_ref().map(|c| c.bin_x).unwrap_or(1),
+            cam_name,
+            mount_name,
+            self.cam_info.as_ref().and_then(|c| c.sensor_temp_c),
+            lock_pos,
+            self.controller.params.aggression_ra,
+            self.controller.params.aggression_dec,
+            self.controller.params.min_move_arcsec / self.plate_scale().max(0.05),
+            pier,
+        );
     }
 
     fn poll_camera_events(&mut self, ctx: &egui::Context) {
@@ -1783,8 +2027,59 @@ impl ArgusApp {
                     if self.cfg.hardware.auto_sync_hardware_optics && info.pixel_size_um > 0.2 {
                         self.cfg.optics.pixel_size_um = info.pixel_size_um;
                     }
+                    let mut warnings: Vec<String> = Vec::new();
+                    let requested_bin = self.cfg.hardware.camera_binning;
+                    if requested_bin != info.bin_x {
+                        let bins_txt: Vec<String> = info
+                            .supported_bins
+                            .iter()
+                            .map(|b| format!("{b}×{b}"))
+                            .collect();
+                        warnings.push(if is_de() {
+                            format!(
+                                "Bin {requested_bin}×{requested_bin} wird von {} nicht unterstützt (unterstützt: {}) — auf {}×{} gesetzt.",
+                                info.name,
+                                bins_txt.join(", "),
+                                info.bin_x,
+                                info.bin_y
+                            )
+                        } else {
+                            format!(
+                                "Bin {requested_bin}×{requested_bin} is not supported by {} (supported: {}) — reset to {}×{}.",
+                                info.name,
+                                bins_txt.join(", "),
+                                info.bin_x,
+                                info.bin_y
+                            )
+                        });
+                        self.cfg.hardware.camera_binning = info.bin_x;
+                    }
+                    if let (Some(req_g), Some(lo), Some(hi)) =
+                        (self.cfg.hardware.camera_gain, info.gain_min, info.gain_max)
+                    {
+                        if req_g < lo || req_g > hi {
+                            let eff_g = info.gain.unwrap_or_else(|| req_g.clamp(lo, hi));
+                            warnings.push(if is_de() {
+                                format!(
+                                    "Gain {req_g} außerhalb des Bereichs von {} (unterstützt: {lo}–{hi}) — auf {eff_g} begrenzt.",
+                                    info.name
+                                )
+                            } else {
+                                format!(
+                                    "Gain {req_g} is outside {}'s supported range ({lo}–{hi}) — clamped to {eff_g}.",
+                                    info.name
+                                )
+                            });
+                        }
+                    }
+                    self.cam_param_warning = if warnings.is_empty() {
+                        None
+                    } else {
+                        Some(warnings.join(" "))
+                    };
                     if let Some(g) = info.gain {
                         self.gain_input = g;
+                        self.cfg.hardware.camera_gain = Some(g);
                     }
                     let loaded_dark = self.dark_cal.try_load_for_exposure(
                         "mounts",
@@ -1814,6 +2109,11 @@ impl ArgusApp {
                 CameraEvent::InfoUpdated(info) => {
                     if self.cfg.hardware.auto_sync_hardware_optics && info.pixel_size_um > 0.2 {
                         self.cfg.optics.pixel_size_um = info.pixel_size_um;
+                    }
+                    self.cfg.hardware.camera_binning = info.bin_x;
+                    if let Some(g) = info.gain {
+                        self.gain_input = g;
+                        self.cfg.hardware.camera_gain = Some(g);
                     }
                     if self.dark_cal.try_load_for_exposure(
                         "mounts",
@@ -1958,6 +2258,7 @@ impl ArgusApp {
 
                     // Kometen-Vektor-Messung (relativ zum starren Sternen-Mesh -> immun gegen Montierungs-PE & Seeing!)
                     let comet_ps = self.plate_scale();
+                    let comet_cal = self.active_calib_matrix();
                     if let Some(ref mut ct) = self.comet_tracker {
                         if ct.phase == CometPhase::Measuring && !self.mount_state.slewing {
                             let m = measure_local_star(&frame, ct.pos_x, ct.pos_y);
@@ -2011,7 +2312,7 @@ impl ArgusApp {
                                 ct.vx_px_s = vx;
                                 ct.vy_px_s = vy;
                                 ct.r2 = r2;
-                                let (ra_m, dec_m) = self.calib_matrix.sensor_to_mount(
+                                let (ra_m, dec_m) = comet_cal.sensor_to_mount(
                                     vx * comet_ps * 60.0,
                                     vy * comet_ps * 60.0,
                                     self.mount_state.side_of_pier,
@@ -2185,7 +2486,7 @@ impl ArgusApp {
                             let dt_min = frame.exposure_s.clamp(0.05, 15.0) / 60.0;
                             let d_ra_as = shift_ra_as_min * dt_min;
                             let d_dec_as = shift_dec_as_min * dt_min;
-                            let (dx_as, dy_as) = self.calib_matrix.mount_to_sensor(
+                            let (dx_as, dy_as) = self.active_calib_matrix().mount_to_sensor(
                                 d_ra_as,
                                 d_dec_as,
                                 self.mount_state.side_of_pier,
@@ -2249,7 +2550,7 @@ impl ArgusApp {
                                 }
 
                                 // Sensor-(dx, dy) über 2D-Kalibrierungsmatrix & Pier-Seite auf RA/DEC drehen!
-                                let (ra_m, dec_m) = self.calib_matrix.sensor_to_mount(
+                                let (ra_m, dec_m) = self.active_calib_matrix().sensor_to_mount(
                                     meas.ra_arcsec as f64,
                                     meas.dec_arcsec as f64,
                                     self.mount_state.side_of_pier,
@@ -2637,6 +2938,7 @@ impl ArgusApp {
 
                     // Kometen-Vektor-Messung (relativ zum starren Sternen-Mesh -> immun gegen Montierungs-PE & Seeing!)
                     let comet_ps = self.plate_scale();
+                    let comet_cal = self.active_calib_matrix();
                     if let Some(ref mut ct) = self.comet_tracker {
                         if ct.phase == CometPhase::Measuring && !self.mount_state.slewing {
                             let m = measure_local_star(&frame, ct.pos_x, ct.pos_y);
@@ -2690,7 +2992,7 @@ impl ArgusApp {
                                 ct.vx_px_s = vx;
                                 ct.vy_px_s = vy;
                                 ct.r2 = r2;
-                                let (ra_m, dec_m) = self.calib_matrix.sensor_to_mount(
+                                let (ra_m, dec_m) = comet_cal.sensor_to_mount(
                                     vx * comet_ps * 60.0,
                                     vy * comet_ps * 60.0,
                                     self.mount_state.side_of_pier,
@@ -2894,11 +3196,15 @@ impl ArgusApp {
             ui.group(|ui| {
                 ui.strong(t("📷 Guide Camera", "📷 Guide-Kamera"));
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(t("Protocol:", "Protokoll:"));
                     ui.add_enabled_ui(self.cam_info.is_none(), |ui| {
                         for proto in [
                             CameraProtocol::ZwoNative,
+                            CameraProtocol::QhyNative,
+                            CameraProtocol::PlayerOneNative,
+                            CameraProtocol::ToupTekNative,
+                            CameraProtocol::SvbonyNative,
                             CameraProtocol::Alpaca,
                             CameraProtocol::AscomCom,
                             CameraProtocol::Indi,
@@ -3161,13 +3467,181 @@ impl ArgusApp {
                             });
                         });
                     }
+                    CameraProtocol::QhyNative
+                    | CameraProtocol::PlayerOneNative
+                    | CameraProtocol::ToupTekNative
+                    | CameraProtocol::SvbonyNative => {
+                        let (vendor, dll_hint, sdk_status, cams, combo_id) =
+                            match self.camera_protocol {
+                                CameraProtocol::QhyNative => (
+                                    "QHYCCD",
+                                    "qhyccd.dll / libqhyccd.so",
+                                    self.discovery.qhy_sdk_status.as_str(),
+                                    &self.discovery.qhy_cameras,
+                                    "qhy_native_cam_combo",
+                                ),
+                                CameraProtocol::PlayerOneNative => (
+                                    "Player One",
+                                    "PlayerOneCamera.dll / libPlayerOneCamera.so",
+                                    self.discovery.poa_sdk_status.as_str(),
+                                    &self.discovery.poa_cameras,
+                                    "poa_native_cam_combo",
+                                ),
+                                CameraProtocol::ToupTekNative => (
+                                    "ToupTek / Omegon / Altair",
+                                    "toupcam.dll / libtoupcam.so",
+                                    self.discovery.touptek_sdk_status.as_str(),
+                                    &self.discovery.touptek_cameras,
+                                    "touptek_native_cam_combo",
+                                ),
+                                _ => (
+                                    "SVBONY",
+                                    "SVBCameraSDK.dll / libSVBCameraSDK.so",
+                                    self.discovery.svb_sdk_status.as_str(),
+                                    &self.discovery.svb_cameras,
+                                    "svb_native_cam_combo",
+                                ),
+                            };
+                        let sdk_ok = !sdk_status.is_empty() && !sdk_status.contains("not found");
+                        let show_txt = if sdk_status.is_empty() {
+                            format!("Scanning {dll_hint}...")
+                        } else if sdk_ok {
+                            sdk_status.to_string()
+                        } else if is_de() {
+                            format!("{dll_hint} nicht gefunden — neben argus.exe oder in drivers/ ablegen (oder N.I.N.A./SharpCap nutzen)")
+                        } else {
+                            format!("{dll_hint} not found — place next to argus.exe or in drivers/ (auto-detected from N.I.N.A./SharpCap)")
+                        };
+                        ui.colored_label(
+                            if sdk_ok {
+                                egui::Color32::from_rgb(163, 190, 140)
+                            } else {
+                                egui::Color32::from_rgb(235, 203, 139)
+                            },
+                            format!("{} {show_txt}", if sdk_ok { "✔" } else { "ℹ" }),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{vendor} USB:"));
+                            ui.add_enabled_ui(self.cam_info.is_none(), |ui| {
+                                if !cams.is_empty() {
+                                    let sel_txt = cams
+                                        .iter()
+                                        .find(|c| c.index == self.cfg.hardware.zwo_camera_index)
+                                        .map(|c| {
+                                            if c.width > 0 {
+                                                format!(
+                                                    "#{} {} ({}×{}, {:.2}µm{})",
+                                                    c.index,
+                                                    c.name,
+                                                    c.width,
+                                                    c.height,
+                                                    c.pixel_size_um,
+                                                    if c.has_st4 { ", ST-4" } else { "" }
+                                                )
+                                            } else {
+                                                format!("#{} {}", c.index, c.name)
+                                            }
+                                        })
+                                        .unwrap_or_else(|| {
+                                            format!(
+                                                "{} #{}",
+                                                t("Camera", "Kamera"),
+                                                self.cfg.hardware.zwo_camera_index
+                                            )
+                                        });
+                                    egui::ComboBox::from_id_salt(combo_id)
+                                        .width(300.0)
+                                        .selected_text(sel_txt)
+                                        .show_ui(ui, |ui| {
+                                            for c in cams {
+                                                let lbl = if c.width > 0 {
+                                                    format!(
+                                                        "#{} {} ({}×{}, {:.2}µm{})",
+                                                        c.index,
+                                                        c.name,
+                                                        c.width,
+                                                        c.height,
+                                                        c.pixel_size_um,
+                                                        if c.has_st4 { ", ST-4 ✔" } else { "" }
+                                                    )
+                                                } else {
+                                                    format!("#{} {}", c.index, c.name)
+                                                };
+                                                ui.selectable_value(
+                                                    &mut self.cfg.hardware.zwo_camera_index,
+                                                    c.index,
+                                                    lbl,
+                                                );
+                                            }
+                                        });
+                                } else {
+                                    ui.small(if is_de() {
+                                        format!("Keine {vendor} USB-Kamera erkannt (Index):")
+                                    } else {
+                                        format!("No {vendor} USB camera detected (index):")
+                                    });
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.cfg.hardware.zwo_camera_index)
+                                            .range(0..=7),
+                                    );
+                                }
+                            });
+                        });
+                    }
                 }
 
-                // Binning & Gain (vorher oder live im verbundenen Zustand!)
+                // Binning & Gain (nur unterstützte Kamera-Binnings + explizite Gain-Bereichsprüfung!)
+                let available_bins: Vec<u16> = if let Some(info) = &self.cam_info {
+                    if info.supported_bins.is_empty() {
+                        vec![1]
+                    } else {
+                        info.supported_bins.clone()
+                    }
+                } else if self.camera_protocol == CameraProtocol::ZwoNative {
+                    self.discovery
+                        .zwo_cameras
+                        .iter()
+                        .find(|c| c.index == self.cfg.hardware.zwo_camera_index)
+                        .filter(|c| !c.supported_bins.is_empty())
+                        .map(|c| c.supported_bins.clone())
+                        .unwrap_or_else(|| vec![1, 2, 3, 4])
+                } else if matches!(
+                    self.camera_protocol,
+                    CameraProtocol::QhyNative
+                        | CameraProtocol::PlayerOneNative
+                        | CameraProtocol::ToupTekNative
+                        | CameraProtocol::SvbonyNative
+                ) {
+                    let list = match self.camera_protocol {
+                        CameraProtocol::QhyNative => &self.discovery.qhy_cameras,
+                        CameraProtocol::PlayerOneNative => &self.discovery.poa_cameras,
+                        CameraProtocol::ToupTekNative => &self.discovery.touptek_cameras,
+                        _ => &self.discovery.svb_cameras,
+                    };
+                    list.iter()
+                        .find(|c| c.index == self.cfg.hardware.zwo_camera_index)
+                        .filter(|c| !c.supported_bins.is_empty())
+                        .map(|c| c.supported_bins.clone())
+                        .unwrap_or_else(|| vec![1, 2, 3, 4])
+                } else {
+                    vec![1, 2, 3, 4]
+                };
+                if !available_bins.contains(&self.cfg.hardware.camera_binning) {
+                    self.cfg.hardware.camera_binning = available_bins[0];
+                }
+
+                let gain_limits: Option<(i32, i32)> = self
+                    .cam_info
+                    .as_ref()
+                    .and_then(|i| match (i.gain_min, i.gain_max) {
+                        (Some(lo), Some(hi)) => Some((lo, hi)),
+                        _ => None,
+                    });
+
                 ui.horizontal(|ui| {
                     ui.label("Binning:");
                     let prev_bin = self.cfg.hardware.camera_binning;
-                    for b in [1u16, 2, 3, 4] {
+                    for &b in &available_bins {
                         ui.selectable_value(
                             &mut self.cfg.hardware.camera_binning,
                             b,
@@ -3175,27 +3649,82 @@ impl ArgusApp {
                         );
                     }
                     if self.cfg.hardware.camera_binning != prev_bin && self.cam_info.is_some() {
+                        self.cam_param_warning = None;
                         let _ = self
                             .cam_worker
                             .tx
                             .send(CameraCmd::SetBinning(self.cfg.hardware.camera_binning));
                     }
                     ui.separator();
-                    let (g_min, g_max) = self
-                        .cam_info
-                        .as_ref()
-                        .map(|i| (i.gain_min.unwrap_or(0), i.gain_max.unwrap_or(600)))
-                        .unwrap_or((0, 600));
-                    ui.label("Gain:");
-                    let resp = ui.add(egui::DragValue::new(&mut self.gain_input).range(g_min..=g_max));
+                    let gain_label = match gain_limits {
+                        Some((lo, hi)) => format!("Gain ({lo}–{hi}):"),
+                        None => "Gain:".to_string(),
+                    };
+                    ui.label(gain_label);
+                    let resp = ui.add(
+                        egui::DragValue::new(&mut self.gain_input)
+                            .range(0..=10000)
+                            .speed(1.0),
+                    );
+                    let gain_out_of_range = gain_limits
+                        .map(|(lo, hi)| self.gain_input < lo || self.gain_input > hi)
+                        .unwrap_or(false);
                     if resp.changed() {
                         self.cfg.hardware.camera_gain = Some(self.gain_input);
+                        if !gain_out_of_range {
+                            self.cam_param_warning = None;
+                        }
                     }
-                    if self.cam_info.is_some() && ui.small_button(t("Apply", "Anwenden")).clicked() {
+                    let apply_clicked = self.cam_info.is_some()
+                        && (ui.small_button(t("Apply", "Anwenden")).clicked()
+                            || (resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))));
+                    if apply_clicked {
+                        if let Some((lo, hi)) = gain_limits {
+                            if self.gain_input < lo || self.gain_input > hi {
+                                let requested = self.gain_input;
+                                let clamped = requested.clamp(lo, hi);
+                                let cam_name = self
+                                    .cam_info
+                                    .as_ref()
+                                    .map(|i| i.name.as_str())
+                                    .unwrap_or("Camera");
+                                self.cam_param_warning = Some(if is_de() {
+                                    format!(
+                                        "Gain {requested} nicht unterstützt von {cam_name} (nur {lo}–{hi}) — auf {clamped} begrenzt."
+                                    )
+                                } else {
+                                    format!(
+                                        "Gain {requested} not supported by {cam_name} (only {lo}–{hi}) — clamped to {clamped}."
+                                    )
+                                });
+                                self.gain_input = clamped;
+                            } else {
+                                self.cam_param_warning = None;
+                            }
+                        }
                         self.cfg.hardware.camera_gain = Some(self.gain_input);
                         let _ = self.cam_worker.tx.send(CameraCmd::SetGain(self.gain_input));
                     }
+                    if let Some((lo, hi)) = gain_limits {
+                        if gain_out_of_range {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(235, 190, 90),
+                                if is_de() {
+                                    format!("⚠ Unterstützt nur {lo}–{hi}")
+                                } else {
+                                    format!("⚠ Supported range: {lo}–{hi}")
+                                },
+                            );
+                        }
+                    }
                 });
+                if let Some(warn) = &self.cam_param_warning {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(235, 190, 90),
+                        format!("⚠ {warn}"),
+                    );
+                }
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -3229,6 +3758,26 @@ impl ArgusApp {
                                     gain: self.cfg.hardware.camera_gain,
                                 },
                                 CameraProtocol::ZwoNative => CameraConnectTarget::ZwoNative {
+                                    camera_index: self.cfg.hardware.zwo_camera_index,
+                                    binning: self.cfg.hardware.camera_binning,
+                                    gain: self.cfg.hardware.camera_gain,
+                                },
+                                CameraProtocol::QhyNative => CameraConnectTarget::QhyNative {
+                                    camera_index: self.cfg.hardware.zwo_camera_index,
+                                    binning: self.cfg.hardware.camera_binning,
+                                    gain: self.cfg.hardware.camera_gain,
+                                },
+                                CameraProtocol::PlayerOneNative => CameraConnectTarget::PlayerOneNative {
+                                    camera_index: self.cfg.hardware.zwo_camera_index,
+                                    binning: self.cfg.hardware.camera_binning,
+                                    gain: self.cfg.hardware.camera_gain,
+                                },
+                                CameraProtocol::ToupTekNative => CameraConnectTarget::ToupTekNative {
+                                    camera_index: self.cfg.hardware.zwo_camera_index,
+                                    binning: self.cfg.hardware.camera_binning,
+                                    gain: self.cfg.hardware.camera_gain,
+                                },
+                                CameraProtocol::SvbonyNative => CameraConnectTarget::SvbonyNative {
                                     camera_index: self.cfg.hardware.zwo_camera_index,
                                     binning: self.cfg.hardware.camera_binning,
                                     gain: self.cfg.hardware.camera_gain,
@@ -3809,6 +4358,178 @@ impl ArgusApp {
 
             ui.add_space(10.0);
             ui.group(|ui| {
+                ui.strong(t(
+                    "🔄 Rotator & OAG Calibration Sync",
+                    "🔄 Rotator & OAG-Kalibrierungs-Sync",
+                ));
+                ui.checkbox(
+                    &mut self.cfg.hardware.oag_rotator_mode,
+                    t(
+                        "OAG Mode: Guide camera rotates with focuser/rotator (auto-rotate guiding calibration)",
+                        "OAG-Modus: Guide-Kamera dreht am Rotator mit (Guiding-Kalibrierung live mitdrehen)",
+                    ),
+                )
+                .on_hover_text(t(
+                    "Enable ONLY for Off-Axis Guiders mounted behind a rotator. Leave OFF for parallel guide scopes!",
+                    "NUR aktivieren bei Off-Axis-Guider hinter einem Rotator. Bei parallelem Leitfernrohr AUS lassen!",
+                ));
+
+                if self.cfg.hardware.oag_rotator_mode {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(t("Rotator:", "Rotator:"));
+                        ui.add_enabled_ui(!self.rotator_state.connected, |ui| {
+                            for p in [
+                                RotatorProtocol::None,
+                                RotatorProtocol::Alpaca,
+                                RotatorProtocol::AscomCom,
+                                RotatorProtocol::Manual,
+                            ] {
+                                ui.selectable_value(&mut self.rotator_protocol, p, p.label());
+                            }
+                        });
+                    });
+
+                    match self.rotator_protocol {
+                        RotatorProtocol::None => {}
+                        RotatorProtocol::Alpaca => {
+                            ui.horizontal(|ui| {
+                                ui.label("URL:");
+                                ui.add_enabled(
+                                    !self.rotator_state.connected,
+                                    egui::TextEdit::singleline(
+                                        &mut self.cfg.hardware.rotator_alpaca_url,
+                                    )
+                                    .desired_width(210.0),
+                                );
+                                ui.label(t("Dev #:", "Gerät #:"));
+                                ui.add_enabled(
+                                    !self.rotator_state.connected,
+                                    egui::DragValue::new(
+                                        &mut self.cfg.hardware.rotator_device_number,
+                                    )
+                                    .range(0..=15),
+                                );
+                            });
+                        }
+                        RotatorProtocol::AscomCom => {
+                            ui.horizontal(|ui| {
+                                ui.label("ProgID:");
+                                ui.add_enabled(
+                                    !self.rotator_state.connected,
+                                    egui::TextEdit::singleline(
+                                        &mut self.cfg.hardware.ascom_rotator_prog_id,
+                                    )
+                                    .hint_text("ASCOM.Simulator.Rotator")
+                                    .desired_width(220.0),
+                                );
+                                if !self.discovery.com_rotators.is_empty()
+                                    && !self.rotator_state.connected
+                                {
+                                    egui::ComboBox::from_id_salt("ascom_rot_combo")
+                                        .selected_text(t("Detected...", "Erkannt..."))
+                                        .show_ui(ui, |ui| {
+                                            for d in &self.discovery.com_rotators {
+                                                ui.selectable_value(
+                                                    &mut self.cfg.hardware.ascom_rotator_prog_id,
+                                                    d.prog_id.clone(),
+                                                    format!("{} ({})", d.description, d.prog_id),
+                                                );
+                                            }
+                                        });
+                                }
+                            });
+                        }
+                        RotatorProtocol::Manual => {
+                            ui.horizontal(|ui| {
+                                ui.label(t("Manual rotator angle (°):", "Manueller Rotator-Winkel (°):"));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.cfg.hardware.manual_rotator_deg)
+                                        .range(0.0..=359.9)
+                                        .speed(0.5)
+                                        .fixed_decimals(1),
+                                );
+                            });
+                        }
+                    }
+
+                    if matches!(
+                        self.rotator_protocol,
+                        RotatorProtocol::Alpaca | RotatorProtocol::AscomCom
+                    ) {
+                        ui.horizontal(|ui| {
+                            if !self.rotator_state.connected {
+                                if ui
+                                    .button(t("🔌 Connect Rotator", "🔌 Rotator verbinden"))
+                                    .clicked()
+                                {
+                                    self.save_config();
+                                    let target = match self.rotator_protocol {
+                                        RotatorProtocol::Alpaca => RotatorConnectTarget::Alpaca {
+                                            url: self.cfg.hardware.rotator_alpaca_url.clone(),
+                                            device: self.cfg.hardware.rotator_device_number,
+                                        },
+                                        RotatorProtocol::AscomCom => {
+                                            RotatorConnectTarget::AscomCom {
+                                                prog_id: self
+                                                    .cfg
+                                                    .hardware
+                                                    .ascom_rotator_prog_id
+                                                    .clone(),
+                                            }
+                                        }
+                                        _ => unreachable!(),
+                                    };
+                                    let _ = self.rotator_worker.tx.send(RotatorCmd::Connect(target));
+                                }
+                            } else if ui
+                                .button(t("✖ Disconnect Rotator", "✖ Rotator trennen"))
+                                .clicked()
+                            {
+                                let _ = self.rotator_worker.tx.send(RotatorCmd::Disconnect);
+                            }
+                            if self.rotator_state.connected {
+                                let delta = (self.rotator_state.position_deg
+                                    - self.calib_matrix.cal_rotator_deg)
+                                    .rem_euclid(360.0);
+                                let signed_delta = if delta > 180.0 { delta - 360.0 } else { delta };
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(163, 190, 140),
+                                    format!(
+                                        "✔ {} | {:.1}° (Δ {:+.1}° vs. Cal){}",
+                                        self.rotator_state.name,
+                                        self.rotator_state.position_deg,
+                                        signed_delta,
+                                        if self.rotator_state.is_moving {
+                                            t(" [ROTATING]", " [DREHT]")
+                                        } else {
+                                            ""
+                                        }
+                                    ),
+                                );
+                            }
+                        });
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut self.cfg.hardware.rotator_reverse,
+                            t(
+                                "Reverse rotation sign (mirror/OAG parity)",
+                                "Drehrichtung umkehren (Spiegel-/OAG-Parität)",
+                            ),
+                        );
+                        if ui
+                            .small_button(t("Set current angle as Cal-0°", "Aktuellen Winkel als Cal-Referenz"))
+                            .clicked()
+                        {
+                            self.calib_matrix.cal_rotator_deg = self.current_rotator_deg();
+                        }
+                    });
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.group(|ui| {
                 ui.strong(t("Optics & N.I.N.A. Bridge", "Optik & N.I.N.A.-Brücke"));
                 ui.checkbox(
                     &mut self.cfg.hardware.auto_sync_hardware_optics,
@@ -3943,15 +4664,20 @@ impl ArgusApp {
                     }
                 }
 
-                ui.horizontal(|ui| {
-                    ui.checkbox(
-                        &mut self.v3_auto_specialize,
-                        t(
-                            "✨ V3-Flash Auto Optics Fine-Tuning (automatically specializes for your setup & caches in models/)",
-                            "✨ V3-Flash Auto-Optik-Finetuning (spezialisiert automatisch auf dein Setup & speichert in models/)",
-                        ),
-                    );
-                });
+                let has_v3_model = manifests
+                    .iter()
+                    .any(|(id, _)| detect_v3_flash_arch(id).is_some());
+                if has_v3_model {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut self.v3_auto_specialize,
+                            t(
+                                "✨ V3-Flash Auto Optics Fine-Tuning (automatically specializes for your setup & caches in models/)",
+                                "✨ V3-Flash Auto-Optik-Finetuning (spezialisiert automatisch auf dein Setup & speichert in models/)",
+                            ),
+                        );
+                    });
+                }
                 if let Some(arch) = detect_v3_flash_arch(&self.cfg.model.active_id) {
                     let ft_snap = self.v3_finetune.snapshot();
                     let spec = self.current_v3_optics_spec();
@@ -4874,7 +5600,8 @@ impl eframe::App for ArgusApp {
         let ctx = ui.ctx().clone();
         self.poll_discovery_events();
         self.poll_mount_events();
-        self.poll_nina_commands();
+        self.poll_rotator_events();
+        self.poll_nina_commands(&ctx);
         self.poll_camera_events(&ctx);
         self.poll_v3_finetune();
         self.check_hardware_watchdogs();
@@ -5208,9 +5935,9 @@ impl eframe::App for ArgusApp {
                     ui.add_space(6.0);
                     if ui
                         .add(
-                            egui::Slider::new(&mut self.exposure_s, 0.05..=5.0)
+                            egui::Slider::new(&mut self.exposure_s, 0.001..=10.0)
                                 .logarithmic(true)
-                                .step_by(0.05)
+                                .max_decimals(3)
                                 .text(t("Exposure (s)", "Belichtung (s)")),
                         )
                         .changed()
@@ -5957,7 +6684,7 @@ impl eframe::App for ArgusApp {
                                     .cloned();
                                 if let Some(tr) = pro_hit {
                                     let ps = self.plate_scale();
-                                    let (ra_m, dec_m) = self.calib_matrix.sensor_to_mount(
+                                    let (ra_m, dec_m) = self.active_calib_matrix().sensor_to_mount(
                                         tr.vx_px_s * ps * 60.0,
                                         tr.vy_px_s * ps * 60.0,
                                         self.mount_state.side_of_pier,
@@ -6055,7 +6782,7 @@ impl eframe::App for ArgusApp {
                                 let ps = self.plate_scale();
                                 let dx_as = (ix as f64 - info.width as f64 * 0.5) * ps;
                                 let dy_as = (iy as f64 - info.height as f64 * 0.5) * ps;
-                                let (obj_ra_as, obj_dec_as) = self.calib_matrix.sensor_to_mount(
+                                let (obj_ra_as, obj_dec_as) = self.active_calib_matrix().sensor_to_mount(
                                     dx_as,
                                     dy_as,
                                     self.mount_state.side_of_pier,
