@@ -1,7 +1,10 @@
 [package]
 name = "argus"
-version = "0.1.0"
+version = "0.9.0"
 edition = "2024"
+description = "Native Rust multi-star autoguider with 2D seeing AI, adaptive PPEC, comet vector tracking, and N.I.N.A./INDI integration"
+homepage = "https://argusguiding.com"
+repository = "https://github.com/WBGaming/Argus"
 
 [dependencies]
 anyhow = "1"
@@ -14,12 +17,15 @@ ndarray = "0.17"
 ort = { version = "2.0.0-rc.15", features = ["ndarray"] }
 quick-xml = "0.37"
 rayon = "1"
-reqwest = { version = "0.12", features = ["blocking", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 toml = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard", "links", "system_fonts", "x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
@@ -38,3 +44,20 @@ opt-level = 3
 lto = "thin"
 debug = false
 strip = "symbols"
+
+[package.metadata.deb]
+maintainer = "Argus Guiding <release@argusguiding.com>"
+copyright = "2026, Argus Guiding"
+section = "science"
+priority = "optional"
+depends = "$auto, libgl1, libxkbcommon0"
+extended-description = """\
+Argus is a native Rust multi-star autoguider using per-star 2D seeing models,
+shift-invariant Hive V2 attention fusion, adaptive PPEC with fast post-slew
+phase re-lock, comet vector tracking, and native ZWO ASI / INDI / ASCOM Alpaca
+hardware support."""
+assets = [
+    ["target/release/argus", "usr/bin/argus", "755"],
+    ["packaging/linux/argus.desktop", "usr/share/applications/argus.desktop", "644"],
+    ["assets/argus_eye_open.svg", "usr/share/icons/hicolor/scalable/apps/argus.svg", "644"],
+]

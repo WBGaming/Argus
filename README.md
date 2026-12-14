@@ -40,16 +40,33 @@ On first launch, click **Cloud -> Download Models** inside Argus to fetch and SH
 
 ---
 
-## Building from Source (Windows x64)
+## Installation
 
-Requirements: [Rust toolchain](https://rustup.rs/) (MSVC target) and Windows SDK (for embedding `assets/argus.rc`).
+### Windows (x64)
+Download `argus-*-windows-x64.zip` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), extract it, and run `argus.exe`.
 
-```powershell
+### Debian / Ubuntu / Raspberry Pi OS (APT — `amd64` & `arm64`)
+```bash
+curl -fsSL https://apt.argusguiding.com/argus.gpg | sudo gpg --dearmor -o /usr/share/keyrings/argus.gpg
+echo "deb [signed-by=/usr/share/keyrings/argus.gpg] https://apt.argusguiding.com stable main" | sudo tee /etc/apt/sources.list.d/argus.list
+sudo apt update && sudo apt install argus
+```
+
+### Arch / Fedora / Other Linux (Portable AppImage)
+Download `Argus-*-x86_64.AppImage` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), make it executable (`chmod +x Argus-*.AppImage`), and launch it.
+
+Linux runtime data (`config.toml`, `models/`, `mounts/`, `logs/`) is stored automatically in `~/.local/share/argus/`.
+
+---
+
+## Building from Source (Windows & Linux)
+
+Requirements: [Rust toolchain](https://rustup.rs/). On Linux, install GUI development headers (`libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libfontconfig1-dev`).
+
+```bash
 cargo test --lib
 cargo build --release --bin argus
 ```
-
-The compiled binary is written to `target/release/argus.exe`.
 
 ---
 

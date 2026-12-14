@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Argus Guiding
+GenericName=Multi-Star Autoguider
+Comment=Native Rust multi-star autoguider with 2D seeing AI and adaptive PPEC
+Exec=/usr/bin/argus
+Icon=argus
+Terminal=false
+Categories=Science;Astronomy;Education;
+Keywords=astronomy;autoguiding;astrophotography;indi;phd2;zwo;
+StartupWMClass=argus
