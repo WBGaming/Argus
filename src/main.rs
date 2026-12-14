@@ -89,6 +89,23 @@ fn init_data_dir() {
             let _ = std::env::set_current_dir(&dir);
         }
     }
+
+    #[cfg(target_os = "macos")]
+    {
+        let base = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|h| {
+                std::path::PathBuf::from(h)
+                    .join("Library")
+                    .join("Application Support")
+            });
+        if let Some(dir) = base.map(|b| b.join("Argus")) {
+            let _ = std::fs::create_dir_all(dir.join("models"));
+            let _ = std::fs::create_dir_all(dir.join("mounts"));
+            let _ = std::fs::create_dir_all(dir.join("logs"));
+            let _ = std::env::set_current_dir(&dir);
+        }
+    }
 }
 
 fn main() -> anyhow::Result<()> {
