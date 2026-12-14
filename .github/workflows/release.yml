@@ -93,11 +93,7 @@ jobs:
           cp packaging/linux/argus.desktop "$APPDIR/usr/share/applications/argus.desktop"
           cp assets/argus_eye_open.svg "$APPDIR/argus.svg"
           cp assets/argus_eye_open.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/argus.svg"
-          cat > "$APPDIR/AppRun" << 'EOF'
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/argus" "$@"
-          EOF
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/argus" "$@"\n' > "$APPDIR/AppRun"
           chmod +x "$APPDIR/AppRun"
           curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool
@@ -166,7 +162,6 @@ jobs:
           files: artifacts/*
 
       - name: Publish GPG-signed APT repository to Backblaze B2 (apt.argusguiding.com)
-        if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' && secrets.B2_APT_KEY_ID != '' && secrets.B2_APT_APP_KEY != '' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.B2_APT_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APT_APP_KEY }}
@@ -176,6 +171,10 @@ jobs:
           GPG_PRIV: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           GPG_PASS: ${{ secrets.APT_GPG_PASSPHRASE }}
         run: |
+          if [ -z "$GPG_PRIV" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "APT secrets not configured — skipping APT repository upload."
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y dpkg-dev apt-utils gnupg awscli
 
