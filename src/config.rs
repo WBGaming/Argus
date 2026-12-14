@@ -1,0 +1,297 @@
+use crate::control::kalman::DecGuideMode;
+use crate::control::ppec::PostSlewPeMode;
+use crate::ui::i18n::UiLanguage;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub language: UiLanguage,
+    pub model: ModelConfig,
+    pub optics: OpticsConfig,
+    pub hardware: HardwareConfig,
+    #[serde(default)]
+    pub guiding: GuidingConfig,
+    #[serde(default)]
+    pub cloud: CloudConfig,
+}
+
+fn default_cdn_url() -> String {
+    crate::cloud::DEFAULT_MODEL_CDN_URL.to_string()
+}
+
+fn default_upload_url() -> String {
+    crate::cloud::DEFAULT_TRAINING_UPLOAD_URL.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudConfig {
+    /// Basis-URL des Argus Modell-CDN (Cloudflare + Backblaze B2)
+    #[serde(default = "default_cdn_url")]
+    pub model_cdn_url: String,
+    /// Endpoint für anonymisierte Opt-In Trainingsdaten-ZIPs
+    #[serde(default = "default_upload_url")]
+    pub training_upload_url: String,
+    /// Freiwillige Teilnahme an anonymisierten Stern-Trainingsdaten (Standard: AUS)
+    #[serde(default)]
+    pub training_opt_in: bool,
+    /// Beim Start automatisch prüfen, ob KI-Modelle fehlen oder Updates vorliegen
+    #[serde(default = "default_true")]
+    pub auto_check_models: bool,
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        Self {
+            model_cdn_url: default_cdn_url(),
+            training_upload_url: default_upload_url(),
+            training_opt_in: false,
+            auto_check_models: true,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_backlash_comp() -> f64 {
+    0.70
+}
+
+fn default_auto_exp_min() -> f64 {
+    0.2
+}
+
+fn default_auto_exp_max() -> f64 {
+    2.0
+}
+
+fn default_auto_exp_snr() -> f32 {
+    18.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuidingConfig {
+    #[serde(default)]
+    pub dec_backlash_ms: f64,
+    #[serde(default = "default_backlash_comp")]
+    pub dec_backlash_comp_factor: f64,
+    #[serde(default)]
+    pub dec_guide_mode: DecGuideMode,
+    #[serde(default = "default_true")]
+    pub cloud_coasting_enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_psf_preview: bool,
+    /// Proaktive Polfehler-DEC-Drift-Vorsteuerung aktiv
+    #[serde(default = "default_true")]
+    pub pa_drift_ff_enabled: bool,
+    /// Bekannte/gemessene Polfehler-DEC-Drift ("/min)
+    #[serde(default)]
+    pub pa_dec_drift_arcsec_min: f64,
+    /// Differential-Flexure / Lock-Shift-Kompensation aktiv
+    #[serde(default)]
+    pub flexure_enabled: bool,
+    /// Kontinuierliche Lock-Shift-Rate in RA ("/min) gegen Differential Flexure (oder Kometen-Drift)
+    #[serde(default)]
+    pub flexure_ra_arcsec_min: f64,
+    /// Kontinuierliche Lock-Shift-Rate in DEC ("/min) gegen Differential Flexure (oder Kometen-Drift)
+    #[serde(default)]
+    pub flexure_dec_arcsec_min: f64,
+    /// Entwickler-Debug-Ansicht (KI-X-Ray: Stern-Mesh, Vektoren, σ-Ellipsen & Hive-Gewichte im Viewport)
+    #[serde(default)]
+    pub debug_ai_overlay: bool,
+    /// Boresight-Offset (") zwischen Guidecam-Mitte und Hauptteleskop-Mitte (für 1-Klick-Kometen-Zentrierung)
+    #[serde(default)]
+    pub boresight_ra_as: f64,
+    #[serde(default)]
+    pub boresight_dec_as: f64,
+    /// Fast-Track Auto-Exposure (mit automatischem Dark-Library-Snap)
+    #[serde(default)]
+    pub auto_exposure_enabled: bool,
+    #[serde(default = "default_auto_exp_min")]
+    pub auto_exposure_min_s: f64,
+    #[serde(default = "default_auto_exp_max")]
+    pub auto_exposure_max_s: f64,
+    #[serde(default = "default_auto_exp_snr")]
+    pub auto_exposure_target_snr: f32,
+    /// Diagnose-FITS + Telemetrie nur bei echtem Star-Lost Error-State speichern (1× pro Vorfall)
+    #[serde(default = "default_true")]
+    pub diag_dump_on_star_lost_error: bool,
+}
+
+impl Default for GuidingConfig {
+    fn default() -> Self {
+        Self {
+            dec_backlash_ms: 0.0,
+            dec_backlash_comp_factor: default_backlash_comp(),
+            dec_guide_mode: DecGuideMode::Both,
+            cloud_coasting_enabled: true,
+            show_psf_preview: true,
+            pa_drift_ff_enabled: true,
+            pa_dec_drift_arcsec_min: 0.0,
+            flexure_enabled: false,
+            flexure_ra_arcsec_min: 0.0,
+            flexure_dec_arcsec_min: 0.0,
+            debug_ai_overlay: false,
+            boresight_ra_as: 0.0,
+            boresight_dec_as: 0.0,
+            auto_exposure_enabled: false,
+            auto_exposure_min_s: default_auto_exp_min(),
+            auto_exposure_max_s: default_auto_exp_max(),
+            auto_exposure_target_snr: default_auto_exp_snr(),
+            diag_dump_on_star_lost_error: true,
+        }
+    }
+}
+
+fn default_worker_instances() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4))
+        .unwrap_or(2)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelConfig {
+    pub active_id: String,
+    pub frame_budget_ms: f32,
+    pub max_stars: usize,
+    /// Anzahl paralleler ONNX-Instanzen (= dedizierte CPU-Kerne, 1 = klassischer Einzel-Batch)
+    #[serde(default = "default_worker_instances")]
+    pub worker_instances: usize,
+    /// Ziel-Sterne pro ONNX-Instanz (0 = automatisch gleichmäßig auf alle Instanzen aufteilen)
+    #[serde(default)]
+    pub stars_per_instance: usize,
+}
+
+fn default_telescope_type() -> String {
+    "refractor".into()
+}
+
+fn default_filter_type() -> String {
+    "ir685".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpticsConfig {
+    pub focal_length_mm: f64,
+    pub pixel_size_um: f64,
+    #[serde(default = "default_telescope_type")]
+    pub telescope_type: String,
+    #[serde(default = "default_filter_type")]
+    pub filter_type: String,
+}
+
+fn default_mount_driver() -> String {
+    "alpaca".into()
+}
+
+fn default_mount_alpaca_url() -> String {
+    "http://127.0.0.1:11111".into()
+}
+
+fn default_mount_device_number() -> u32 {
+    1
+}
+
+fn default_camera_binning() -> u16 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardwareConfig {
+    /// "alpaca" | "ascom_com" | "indi" | "zwo_native"
+    pub camera_driver: String,
+    pub alpaca_url: String,
+    pub camera_device_number: u32,
+    #[serde(default)]
+    pub zwo_camera_index: u32,
+    /// "alpaca" | "ascom_com" | "indi" | "on_camera_st4"
+    #[serde(default = "default_mount_driver")]
+    pub mount_driver: String,
+    #[serde(default = "default_mount_alpaca_url")]
+    pub mount_alpaca_url: String,
+    #[serde(default = "default_mount_device_number")]
+    pub mount_device_number: u32,
+    #[serde(default)]
+    pub ascom_camera_prog_id: String,
+    #[serde(default)]
+    pub ascom_mount_prog_id: String,
+    pub indi_host: String,
+    pub indi_port: u16,
+    #[serde(default)]
+    pub indi_camera_device: String,
+    #[serde(default)]
+    pub indi_mount_device: String,
+    #[serde(default = "default_camera_binning")]
+    pub camera_binning: u16,
+    #[serde(default)]
+    pub camera_gain: Option<i32>,
+    #[serde(default = "default_true")]
+    pub auto_sync_hardware_optics: bool,
+    #[serde(default)]
+    pub post_slew_pe_mode: PostSlewPeMode,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            language: UiLanguage::En,
+            model: ModelConfig {
+                active_id: "argus_v4_1_seeing".into(),
+                frame_budget_ms: 15.0,
+                max_stars: 20,
+                worker_instances: default_worker_instances(),
+                stars_per_instance: 0,
+            },
+            optics: OpticsConfig {
+                focal_length_mm: 260.0,
+                pixel_size_um: 2.9,
+                telescope_type: default_telescope_type(),
+                filter_type: default_filter_type(),
+            },
+            hardware: HardwareConfig {
+                camera_driver: "alpaca".into(),
+                alpaca_url: "http://127.0.0.1:11111".into(),
+                camera_device_number: 0,
+                zwo_camera_index: 0,
+                mount_driver: default_mount_driver(),
+                mount_alpaca_url: default_mount_alpaca_url(),
+                mount_device_number: default_mount_device_number(),
+                ascom_camera_prog_id: String::new(),
+                ascom_mount_prog_id: String::new(),
+                indi_host: "127.0.0.1".into(),
+                indi_port: 7624,
+                indi_camera_device: String::new(),
+                indi_mount_device: String::new(),
+                camera_binning: default_camera_binning(),
+                camera_gain: None,
+                auto_sync_hardware_optics: true,
+                post_slew_pe_mode: PostSlewPeMode::RelockSidereal,
+            },
+            guiding: GuidingConfig::default(),
+            cloud: CloudConfig::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn load_or_default(path: impl AsRef<Path>) -> Result<Self> {
+        let p = path.as_ref();
+        if p.exists() {
+            let content = fs::read_to_string(p)?;
+            Ok(toml::from_str(&content)?)
+        } else {
+            Ok(Self::default())
+        }
+    }
+
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        let toml_str = toml::to_string_pretty(self)?;
+        fs::write(path, toml_str)?;
+        Ok(())
+    }
+}

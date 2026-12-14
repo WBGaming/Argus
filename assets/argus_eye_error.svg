@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgErr" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#221218"/>
+      <stop offset="100%" stop-color="#0D070A"/>
+    </linearGradient>
+    <linearGradient id="errStroke" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#D94848"/>
+      <stop offset="50%" stop-color="#FF9E9E"/>
+      <stop offset="100%" stop-color="#D94848"/>
+    </linearGradient>
+    <radialGradient id="errGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4A171C"/>
+      <stop offset="65%" stop-color="#240D11"/>
+      <stop offset="100%" stop-color="#14080B" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Argus Panoptes: Fehler / Tracking abgebrochen (100% deckende Pfade, 0 Überlappung) -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgErr)"/>
+
+  <!-- Dezenter Alarm-Glow im Zentrum -->
+  <circle cx="256" cy="256" r="96" fill="url(#errGlow)"/>
+
+  <!-- Durchgehende Augen-Kontur in Warnrot -->
+  <path
+    d="M68 256 C132 104, 380 104, 444 256 C380 408, 132 408, 68 256 Z"
+    fill="none"
+    stroke="url(#errStroke)"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+
+  <!-- 4 geteilte Iris-Bögen (r=76, exakt identische Geometrie zur Augen-Familie) -->
+  <g fill="none" stroke="#CC4B4B" stroke-width="16" stroke-linecap="round">
+    <path d="M 282.0 184.6 A 76 76 0 0 1 327.4 230.0"/>
+    <path d="M 327.4 282.0 A 76 76 0 0 1 282.0 327.4"/>
+    <path d="M 230.0 327.4 A 76 76 0 0 1 184.6 282.0"/>
+    <path d="M 184.6 230.0 A 76 76 0 0 1 230.0 184.6"/>
+  </g>
+
+  <!-- 4 Fadenkreuz-Balken in den Lücken -->
+  <g stroke="#FFD4D4" stroke-width="12" stroke-linecap="round">
+    <line x1="256" y1="168" x2="256" y2="194"/>
+    <line x1="256" y1="318" x2="256" y2="344"/>
+    <line x1="168" y1="256" x2="194" y2="256"/>
+    <line x1="318" y1="256" x2="344" y2="256"/>
+  </g>
+
+  <!-- Kontrastreiches Fehler-X als Pupille (sauber freigestellt, 13.7px Abstand zur Iris) -->
+  <g stroke="#FFFFFF" stroke-width="18" stroke-linecap="round">
+    <line x1="224" y1="224" x2="288" y2="288"/>
+    <line x1="288" y1="224" x2="224" y2="288"/>
+  </g>
+
+  <!-- Roter Statuspunkt oben rechts -->
+  <circle cx="392" cy="134" r="12" fill="#FF5C5C"/>
+</svg>

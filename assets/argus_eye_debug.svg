@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgDbg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#191328"/>
+      <stop offset="100%" stop-color="#090712"/>
+    </linearGradient>
+    <linearGradient id="dbgStroke" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#A864E0"/>
+      <stop offset="50%" stop-color="#F2D9FF"/>
+      <stop offset="100%" stop-color="#A864E0"/>
+    </linearGradient>
+    <radialGradient id="dbgGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#361E52"/>
+      <stop offset="65%" stop-color="#1A102B"/>
+      <stop offset="100%" stop-color="#0F0A1A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Argus Panoptes: KI-X-Ray / Entwickler-Debugging aktiv (0 Überlappung) -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgDbg)"/>
+
+  <!-- Dezenter Neural-Glow im Zentrum -->
+  <circle cx="256" cy="256" r="96" fill="url(#dbgGlow)"/>
+
+  <!-- Durchgehende Augen-Kontur in KI-X-Ray-Violett -->
+  <path
+    d="M68 256 C132 104, 380 104, 444 256 C380 408, 132 408, 68 256 Z"
+    fill="none"
+    stroke="url(#dbgStroke)"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+
+  <!-- 4 geteilte Iris-Bögen (r=76) -->
+  <g fill="none" stroke="#9B66D4" stroke-width="16" stroke-linecap="round">
+    <path d="M 282.0 184.6 A 76 76 0 0 1 327.4 230.0"/>
+    <path d="M 327.4 282.0 A 76 76 0 0 1 282.0 327.4"/>
+    <path d="M 230.0 327.4 A 76 76 0 0 1 184.6 282.0"/>
+    <path d="M 184.6 230.0 A 76 76 0 0 1 230.0 184.6"/>
+  </g>
+
+  <!-- 4 Scan-Reticle-Balken in X-Ray-Cyan -->
+  <g stroke="#56D4E8" stroke-width="12" stroke-linecap="round">
+    <line x1="256" y1="168" x2="256" y2="192"/>
+    <line x1="256" y1="320" x2="256" y2="344"/>
+    <line x1="168" y1="256" x2="192" y2="256"/>
+    <line x1="320" y1="256" x2="344" y2="256"/>
+  </g>
+
+  <!-- Hive-Schwerpunkt-Raute + Cyan-Kern als X-Ray-Pupille (sauber freigestellt) -->
+  <polygon
+    points="256,214 298,256 256,298 214,256"
+    fill="none"
+    stroke="#F5E0FF"
+    stroke-width="12"
+    stroke-linejoin="round"
+  />
+  <circle cx="256" cy="256" r="12" fill="#56D4E8"/>
+
+  <!-- Cyan Debug-Knoten oben rechts -->
+  <circle cx="392" cy="134" r="12" fill="#56D4E8"/>
+</svg>

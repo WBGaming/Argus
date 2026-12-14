@@ -1,0 +1,147 @@
+use anyhow::{Context, Result, anyhow};
+use ndarray::Array3;
+use ort::environment::Environment;
+use ort::session::{Session, builder::GraphOptimizationLevel};
+use ort::value::TensorRef;
+use std::collections::VecDeque;
+use std::path::Path;
+
+pub const CORRECTOR_SEQ_LEN: usize = 16;
+pub const CORRECTOR_FEATURES: usize = 12;
+
+/// Auswahl im Argus-Client zwischen klassischem Kalman-Filter und Stage-3-KI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemporalMode {
+    ClassicKalman,
+    NeuralCorrector,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CorrectorInput {
+    pub meas_ra: f64,
+    pub meas_dec: f64,
+    pub sigma_ra: f64,
+    pub sigma_dec: f64,
+    pub prev_pulse_ra: f64,
+    pub prev_pulse_dec: f64,
+    pub ppec_ff_ra: f64,
+    pub dt_s: f64,
+    pub used_ratio: f64,
+    pub ppec_active: bool,
+}
+
+pub struct NeuralCorrector {
+    session: Option<Session>,
+    history: VecDeque<[f32; CORRECTOR_FEATURES]>,
+    prev_meas_ra: f64,
+    prev_meas_dec: f64,
+    pub max_correction_as: f64,
+    pub last_delta_ra: f64,
+    pub last_delta_dec: f64,
+}
+
+impl NeuralCorrector {
+    pub fn new() -> Self {
+        Self {
+            session: None,
+            history: VecDeque::with_capacity(CORRECTOR_SEQ_LEN),
+            prev_meas_ra: 0.0,
+            prev_meas_dec: 0.0,
+            max_correction_as: 1.2, // Sicherheits-Clamp gegen Aufschaukeln
+            last_delta_ra: 0.0,
+            last_delta_dec: 0.0,
+        }
+    }
+
+    pub fn load(&mut self, env: &Environment, onnx_path: impl AsRef<Path>) -> Result<()> {
+        let (actual_path, model_bytes) = crate::cloud::load_model_bytes(onnx_path.as_ref())?;
+        let session = Session::builder(env)?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| anyhow!("{e}"))?
+            .with_intra_threads(1)
+            .map_err(|e| anyhow!("{e}"))?
+            .commit_from_memory(&model_bytes)
+            .with_context(|| format!("Fehler beim Laden von {}", actual_path.display()))?;
+
+        self.session = Some(session);
+        self.reset();
+        Ok(())
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        self.history.clear();
+        self.prev_meas_ra = 0.0;
+        self.prev_meas_dec = 0.0;
+        self.last_delta_ra = 0.0;
+        self.last_delta_dec = 0.0;
+    }
+
+    /// Schiebt den aktuellen Frame in den Ringpuffer und gibt `(korrigiertes_ra, korrigiertes_dec)` zurück.
+    /// Solange weniger als 16 Frames vorliegen oder kein Modell geladen ist, werden die Rohwerte durchgereicht.
+    pub fn correct(&mut self, inp: CorrectorInput) -> (f64, f64) {
+        let d_ra = inp.meas_ra - self.prev_meas_ra;
+        let d_dec = inp.meas_dec - self.prev_meas_dec;
+        self.prev_meas_ra = inp.meas_ra;
+        self.prev_meas_dec = inp.meas_dec;
+
+        let feat: [f32; CORRECTOR_FEATURES] = [
+            inp.meas_ra as f32,
+            inp.meas_dec as f32,
+            inp.sigma_ra as f32,
+            inp.sigma_dec as f32,
+            inp.prev_pulse_ra as f32,
+            inp.prev_pulse_dec as f32,
+            inp.ppec_ff_ra as f32,
+            inp.dt_s as f32,
+            inp.used_ratio as f32,
+            d_ra as f32,
+            d_dec as f32,
+            if inp.ppec_active { 1.0 } else { 0.0 },
+        ];
+
+        if self.history.len() == CORRECTOR_SEQ_LEN {
+            self.history.pop_front();
+        }
+        self.history.push_back(feat);
+
+        if self.history.len() < CORRECTOR_SEQ_LEN {
+            self.last_delta_ra = 0.0;
+            self.last_delta_dec = 0.0;
+            return (inp.meas_ra, inp.meas_dec);
+        }
+
+        let Some(session) = self.session.as_mut() else {
+            return (inp.meas_ra, inp.meas_dec);
+        };
+
+        let mut arr = Array3::<f32>::zeros((1, CORRECTOR_SEQ_LEN, CORRECTOR_FEATURES));
+        for (t, row) in self.history.iter().enumerate() {
+            for f in 0..CORRECTOR_FEATURES {
+                arr[[0, t, f]] = row[f];
+            }
+        }
+
+        let Ok(outputs) = session.run(ort::inputs![
+            "seq" => TensorRef::from_array_view(&arr).unwrap()
+        ]) else {
+            return (inp.meas_ra, inp.meas_dec);
+        };
+
+        if let Ok((_, data)) = outputs[0].try_extract_tensor::<f32>() {
+            if data.len() >= 2 && data[0].is_finite() && data[1].is_finite() {
+                let lim = self.max_correction_as;
+                let cra = (data[0] as f64).clamp(-lim, lim);
+                let cdec = (data[1] as f64).clamp(-lim, lim);
+                self.last_delta_ra = cra;
+                self.last_delta_dec = cdec;
+                return (inp.meas_ra + cra, inp.meas_dec + cdec);
+            }
+        }
+
+        (inp.meas_ra, inp.meas_dec)
+    }
+}

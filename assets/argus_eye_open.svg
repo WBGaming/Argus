@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgOpen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#131928"/>
+      <stop offset="100%" stop-color="#080B12"/>
+    </linearGradient>
+    <linearGradient id="eyeOpenStroke" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#5BA8E8"/>
+      <stop offset="50%" stop-color="#EAF7FC"/>
+      <stop offset="100%" stop-color="#5BA8E8"/>
+    </linearGradient>
+    <radialGradient id="irisGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1F3E54"/>
+      <stop offset="65%" stop-color="#111C2D"/>
+      <stop offset="100%" stop-color="#0C111C" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Argus Panoptes: Aktiv / Offenes Auge (100% deckende Pfade, keine Überlappungen) -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgOpen)"/>
+
+  <!-- Dezenter Hintergrund-Glow in der Iris-Mitte -->
+  <circle cx="256" cy="256" r="96" fill="url(#irisGlow)"/>
+
+  <!-- Durchgehende, saubere Augen-Kontur (innen frei bis r=102px) -->
+  <path
+    d="M68 256 C132 104, 380 104, 444 256 C380 408, 132 408, 68 256 Z"
+    fill="none"
+    stroke="url(#eyeOpenStroke)"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+
+  <!-- 4 präzise geteilte Iris-Bögen (r=76, exakte Lücken für das Fadenkreuz -> 0 Überlapp) -->
+  <g fill="none" stroke="#76B8CC" stroke-width="16" stroke-linecap="round">
+    <path d="M 282.0 184.6 A 76 76 0 0 1 327.4 230.0"/>
+    <path d="M 327.4 282.0 A 76 76 0 0 1 282.0 327.4"/>
+    <path d="M 230.0 327.4 A 76 76 0 0 1 184.6 282.0"/>
+    <path d="M 184.6 230.0 A 76 76 0 0 1 230.0 184.6"/>
+  </g>
+
+  <!-- 4 deckende Fadenkreuz-Balken exakt in den Iris-Lücken (r=62..88, frei von Lid & Stern) -->
+  <g stroke="#EAF7FC" stroke-width="12" stroke-linecap="round">
+    <line x1="256" y1="168" x2="256" y2="194"/>
+    <line x1="256" y1="318" x2="256" y2="344"/>
+    <line x1="168" y1="256" x2="194" y2="256"/>
+    <line x1="318" y1="256" x2="344" y2="256"/>
+  </g>
+
+  <!-- Leitstern als Pupille (r=48, sauber freigestellt) -->
+  <path
+    d="M256 208 C261 241, 271 251, 304 256 C271 261, 261 271, 256 304 C251 271, 241 261, 208 256 C241 251, 251 241, 256 208 Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Goldener Referenzstern oben rechts -->
+  <circle cx="392" cy="134" r="12" fill="#EBCB8B"/>
+</svg>

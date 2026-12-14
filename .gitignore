@@ -1,0 +1,53 @@
+# Build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# AI model weights (distributed separately via https://models.argusguiding.com)
+/models/*.onnx
+/models/*.argusm
+/models/*.json
+/models/*.tmp
+*.onnx
+*.argusm
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# Private training, evaluation, arena & infrastructure folders (never publish here)
+/training/
+/infra/
+/website/
+/src/bin/
+/benchmarks/
+/datasets/
+
+# Runtime logs, dark libraries, calibrations, user config
+/logs/
+/mounts/
+/calibrations/
+config.toml
+argus_pulse_log.csv
+*.fits
+*.fit
+*.npy
+*.npz
+*.csv
+
+# Native vendor SDK DLLs (e.g. ASICamera2.dll) & local scripts
+*.dll
+*.so
+*.dylib
+phd2_dummy.bat
+readme_preview.html
+
+# Secrets & editor junk
+.env
+.env.*
+*.key
+*.pem
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

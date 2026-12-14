@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgBlind" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#19161E"/>
+      <stop offset="100%" stop-color="#0A090E"/>
+    </linearGradient>
+    <linearGradient id="amberStroke" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#D19A66"/>
+      <stop offset="50%" stop-color="#F2D49B"/>
+      <stop offset="100%" stop-color="#D19A66"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Argus Panoptes: Halboffen / Wolken-Blindflug oder Kalibrierung (0 Überlappungen) -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgBlind)"/>
+
+  <!-- Halboffenes, wachsames Auge (innen frei bis r=54px) -->
+  <path
+    d="M68 256 C132 168, 380 168, 444 256 C380 344, 132 344, 68 256 Z"
+    fill="none"
+    stroke="url(#amberStroke)"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+
+  <!-- Bernsteinfarbene Iris (außen r=45 -> 9px Abstand zum Lid) + klare Pupille -->
+  <circle cx="256" cy="256" r="38" fill="none" stroke="#EBCB8B" stroke-width="14"/>
+  <circle cx="256" cy="256" r="16" fill="#FFF3D6"/>
+
+  <!-- Goldener Referenzstern (100% deckend) -->
+  <circle cx="392" cy="134" r="11" fill="#C9A45C"/>
+</svg>

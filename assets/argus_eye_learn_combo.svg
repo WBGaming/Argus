@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgLearn4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10211F"/>
+      <stop offset="100%" stop-color="#070E0E"/>
+    </linearGradient>
+    <linearGradient id="learnStroke4" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#34C998"/>
+      <stop offset="50%" stop-color="#DBFFF2"/>
+      <stop offset="100%" stop-color="#34C998"/>
+    </linearGradient>
+    <radialGradient id="learnGlow4" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#17453A"/>
+      <stop offset="65%" stop-color="#0D2420"/>
+      <stop offset="100%" stop-color="#081312" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Argus Lern-Modus 4 (Kombi): Lade-Iris (75%) + Seeing-/PPEC-Welle (0 Überlappung) -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgLearn4)"/>
+  <circle cx="256" cy="256" r="96" fill="url(#learnGlow4)"/>
+
+  <!-- Durchgehende Augen-Kontur -->
+  <path
+    d="M68 256 C132 104, 380 104, 444 256 C380 408, 132 408, 68 256 Z"
+    fill="none"
+    stroke="url(#learnStroke4)"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+
+  <!-- 3 bereits gelernte Iris-Bögen (leuchtend) -->
+  <g fill="none" stroke="#45E0AD" stroke-width="16" stroke-linecap="round">
+    <path d="M 282.0 184.6 A 76 76 0 0 1 327.4 230.0"/>
+    <path d="M 327.4 282.0 A 76 76 0 0 1 282.0 327.4"/>
+    <path d="M 230.0 327.4 A 76 76 0 0 1 184.6 282.0"/>
+  </g>
+  <!-- 1 noch offener Iris-Bogen (25% verbleibend) -->
+  <path
+    d="M 184.6 230.0 A 76 76 0 0 1 230.0 184.6"
+    fill="none"
+    stroke="#1E453D"
+    stroke-width="16"
+    stroke-linecap="round"
+  />
+
+  <!-- Fadenkreuz-Balken (3 aktiv, 1 noch gedimmt) -->
+  <g stroke="#CCFCEB" stroke-width="12" stroke-linecap="round">
+    <line x1="256" y1="168" x2="256" y2="194"/>
+    <line x1="318" y1="256" x2="344" y2="256"/>
+    <line x1="256" y1="318" x2="256" y2="344"/>
+  </g>
+  <line x1="168" y1="256" x2="194" y2="256" stroke="#28594F" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- Saubere Seeing- / PPEC-Sinuswelle in der Pupille -->
+  <path
+    d="M 214 256 C 226 218, 244 218, 256 256 C 268 294, 286 294, 298 256"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+
+  <!-- Mint-Akzentstern oben rechts -->
+  <circle cx="392" cy="134" r="12" fill="#7BF2CA"/>
+</svg>

@@ -1,0 +1,1332 @@
+use crate::hardware::CameraFrame;
+use crate::ui::i18n::{is_de, t};
+use crate::vision::detector::DetectedStar;
+use eframe::egui;
+use std::collections::HashMap;
+use std::f64::consts::TAU;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WizardPhase {
+    Idle,
+    HotPixels,
+    Seeing,
+    MountCal,
+    PeriodicError,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WizardPulse {
+    pub ra_dir: Option<u8>,  // 2 = East, 3 = West
+    pub ra_ms: u32,
+    pub dec_dir: Option<u8>, // 0 = North, 1 = South
+    pub dec_ms: u32,
+}
+
+/// 2D-Transformationsmatrix von Sensor-Bogensekunden (dx, dy) in Montierungs-Achsen (RA, DEC)
+/// inkl. Kamera-Rotation, OAG-Spiegelung, cos(Dec)-Skalierung und automatischem Meridian-Flip.
+#[derive(Debug, Clone, Copy)]
+pub struct CalibMatrix {
+    pub east_unit: (f64, f64),
+    pub north_unit: (f64, f64),
+    pub cal_dec_deg: f64,
+    pub cal_pier_side: i32,
+    pub valid: bool,
+}
+
+impl Default for CalibMatrix {
+    fn default() -> Self {
+        Self {
+            east_unit: (1.0, 0.0),
+            north_unit: (0.0, 1.0),
+            cal_dec_deg: 0.0,
+            cal_pier_side: 0,
+            valid: false,
+        }
+    }
+}
+
+impl CalibMatrix {
+    /// Wandelt Sensor-Versatz `(dx_as, dy_as)` in echte Montierungs-Ablage `(ra_as, dec_as)` um.
+    pub fn sensor_to_mount(
+        &self,
+        dx_as: f64,
+        dy_as: f64,
+        cur_pier_side: i32,
+        flip_active: bool,
+    ) -> (f64, f64) {
+        if !self.valid {
+            let s = if flip_active && cur_pier_side != self.cal_pier_side {
+                -1.0
+            } else {
+                1.0
+            };
+            return (dx_as * s, dy_as * s);
+        }
+        let (ex, ey) = self.east_unit;
+        let (nx, ny) = self.north_unit;
+        let det = ex * ny - ey * nx;
+        if det.abs() < 0.25 {
+            return (dx_as, dy_as);
+        }
+        let mut ra_as = (ny * dx_as - nx * dy_as) / det;
+        let mut dec_as = (-ey * dx_as + ex * dy_as) / det;
+        if flip_active && cur_pier_side != self.cal_pier_side {
+            ra_as = -ra_as;
+            dec_as = -dec_as;
+        }
+        (ra_as, dec_as)
+    }
+
+    /// Exakte Umkehrung von `sensor_to_mount`: wandelt Montierungs-Versatz `(ra_as, dec_as)`
+    /// (z. B. für Differential-Flexure / Lock-Shift) zurück in Sensor-Bogensekunden `(dx_as, dy_as)`.
+    pub fn mount_to_sensor(
+        &self,
+        mut ra_as: f64,
+        mut dec_as: f64,
+        cur_pier_side: i32,
+        flip_active: bool,
+    ) -> (f64, f64) {
+        if flip_active && cur_pier_side != self.cal_pier_side {
+            ra_as = -ra_as;
+            dec_as = -dec_as;
+        }
+        if !self.valid {
+            return (ra_as, dec_as);
+        }
+        let (ex, ey) = self.east_unit;
+        let (nx, ny) = self.north_unit;
+        (ra_as * ex + dec_as * nx, ra_as * ey + dec_as * ny)
+    }
+
+    /// Skalierungsfaktor für RA-Pulse bei anderer Deklination als während der Kalibrierung.
+    pub fn ra_cos_dec_scale(&self, cur_dec_deg: f64) -> f64 {
+        let c_cal = self.cal_dec_deg.to_radians().cos().abs().max(0.1);
+        let c_now = cur_dec_deg.to_radians().cos().abs().max(0.1);
+        (c_cal / c_now).clamp(0.4, 4.0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CalibrationReport {
+    pub hot_pixels: Vec<(usize, usize)>,
+    pub seeing_jitter_arcsec: f64,
+    pub seeing_label: String,
+    pub rec_min_move_arcsec: f64,
+    pub rec_aggression_ra: f64,
+    pub rec_aggression_dec: f64,
+    pub measured_guide_rate_as_s: f64,
+    pub camera_angle_deg: f64,
+    pub dec_backlash_ms: f64,
+    pub matrix: CalibMatrix,
+    pub fast_pe_period_s: f64,
+    pub fast_pe_amp_arcsec: f64,
+    pub fast_pe_snr: f64,
+    pub fast_pe_valid: bool,
+    pub slow_pe_period_s: f64,
+    pub slow_pe_amp_arcsec: f64,
+    pub slow_pe_valid: bool,
+    pub pe_samples: Vec<(f64, f64)>,
+    /// Unguided DEC-Verlauf (t_s, dec_as) aus Phase 4 zur Polfehler-Bestimmung
+    pub dec_samples: Vec<(f64, f64)>,
+    /// Gemessene lineare DEC-Drift ("/min) während des unkorrigierten Scans
+    pub dec_drift_arcsec_min: f64,
+    /// Geschätzter Mindest-Polfehler in Bogenminuten (Scheiner: |DEC-Drift| / 0.2625)
+    pub pa_error_arcmin: f64,
+}
+
+impl Default for CalibrationReport {
+    fn default() -> Self {
+        Self {
+            hot_pixels: Vec::new(),
+            seeing_jitter_arcsec: 0.0,
+            seeing_label: t("Not measured yet", "Noch nicht gemessen").into(),
+            rec_min_move_arcsec: 0.15,
+            rec_aggression_ra: 0.60,
+            rec_aggression_dec: 0.55,
+            measured_guide_rate_as_s: 7.5,
+            camera_angle_deg: 0.0,
+            dec_backlash_ms: 0.0,
+            matrix: CalibMatrix::default(),
+            fast_pe_period_s: 12.2,
+            fast_pe_amp_arcsec: 0.0,
+            fast_pe_snr: 0.0,
+            fast_pe_valid: false,
+            slow_pe_period_s: 480.0,
+            slow_pe_amp_arcsec: 0.0,
+            slow_pe_valid: true,
+            pe_samples: Vec::new(),
+            dec_samples: Vec::new(),
+            dec_drift_arcsec_min: 0.0,
+            pa_error_arcmin: 0.0,
+        }
+    }
+}
+
+pub struct CalibrationWizard {
+    pub phase: WizardPhase,
+    pub report: CalibrationReport,
+    pub pe_scan_duration_s: f64,
+    pub cal_pulse_ms: u32,
+    pub status_msg: String,
+    pub apply_requested: bool,
+    pub slew_to_cal_requested: bool,
+    pub flip_requested: bool,
+
+    // Phase 1: Hotpixel
+    hp_frames_target: usize,
+    hp_frames_done: usize,
+    hp_counts: HashMap<(usize, usize), usize>,
+
+    // Phase 2: Seeing (Multi-Star)
+    seeing_target: usize,
+    seeing_anchors: Vec<(f32, f32)>,
+    seeing_prev_med: Option<(f64, f64)>,
+    seeing_deltas: Vec<(f64, f64)>,
+
+    // Phase 3: Multi-Star 2D-Montierungs-Kalibrierung (Ost -> West -> Nord -> Süd)
+    cal_substep: usize,
+    cal_anchors: Vec<(f32, f32)>,
+    cal_prev_med: Option<(f64, f64)>,
+    cal_east_vec: (f64, f64),
+    cal_north_vec: (f64, f64),
+    cal_dec_step_px: f64,
+    cal_backlash_ms_acc: f64,
+    cal_backlash_cleared: bool,
+
+    // Phase 4: Periodenfehler (fixe Mindestdauer + adaptives Konvergenz-Lernen)
+    pub pe_auto_extend: bool,
+    pub pe_max_duration_s: f64,
+    pub pe_elapsed_s: f64,
+    pub pe_confidence: f32,
+    pub pe_stability_note: String,
+    pe_start_t_s: Option<f64>,
+    pe_anchors: Vec<(f32, f32)>,
+    pe_last_check_s: f64,
+    pe_prev_fast_p: f64,
+    pe_prev_fast_amp: f64,
+    pe_prev_slow_amp: f64,
+    pe_stable_checks: usize,
+}
+
+fn median_f64(vals: &mut [f64]) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let m = vals.len() / 2;
+    if vals.len() % 2 == 1 {
+        Some(vals[m])
+    } else {
+        Some(0.5 * (vals[m - 1] + vals[m]))
+    }
+}
+
+impl CalibrationWizard {
+    pub fn new() -> Self {
+        Self {
+            phase: WizardPhase::Idle,
+            report: CalibrationReport::default(),
+            pe_scan_duration_s: 120.0,
+            cal_pulse_ms: 450,
+            status_msg: t(
+                "Ready. Connect camera & mount, optionally slew to equator, then start.",
+                "Bereit. Kamera & Montierung verbinden, ggf. zum Äquator schwenken, dann starten.",
+            )
+            .into(),
+            apply_requested: false,
+            slew_to_cal_requested: false,
+            flip_requested: false,
+            hp_frames_target: 12,
+            hp_frames_done: 0,
+            hp_counts: HashMap::new(),
+            seeing_target: 20,
+            seeing_anchors: Vec::new(),
+            seeing_prev_med: None,
+            seeing_deltas: Vec::new(),
+            cal_substep: 0,
+            cal_anchors: Vec::new(),
+            cal_prev_med: None,
+            cal_east_vec: (0.0, 0.0),
+            cal_north_vec: (0.0, 0.0),
+            cal_dec_step_px: 0.0,
+            cal_backlash_ms_acc: 0.0,
+            cal_backlash_cleared: false,
+            pe_auto_extend: true,
+            pe_max_duration_s: 600.0,
+            pe_elapsed_s: 0.0,
+            pe_confidence: 0.0,
+            pe_stability_note: String::new(),
+            pe_start_t_s: None,
+            pe_anchors: Vec::new(),
+            pe_last_check_s: 0.0,
+            pe_prev_fast_p: 0.0,
+            pe_prev_fast_amp: 0.0,
+            pe_prev_slow_amp: 0.0,
+            pe_stable_checks: 0,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        !matches!(self.phase, WizardPhase::Idle | WizardPhase::Done)
+    }
+
+    pub fn is_scanning_hotpixels(&self) -> bool {
+        self.phase == WizardPhase::HotPixels
+    }
+
+    pub fn start(&mut self) {
+        self.phase = WizardPhase::HotPixels;
+        self.apply_requested = false;
+        self.hp_frames_done = 0;
+        self.hp_counts.clear();
+        self.seeing_anchors.clear();
+        self.seeing_prev_med = None;
+        self.seeing_deltas.clear();
+        self.cal_substep = 0;
+        self.cal_anchors.clear();
+        self.cal_prev_med = None;
+        self.cal_east_vec = (0.0, 0.0);
+        self.cal_north_vec = (0.0, 0.0);
+        self.cal_dec_step_px = 0.0;
+        self.cal_backlash_ms_acc = 0.0;
+        self.cal_backlash_cleared = false;
+        self.pe_start_t_s = None;
+        self.pe_elapsed_s = 0.0;
+        self.pe_confidence = 0.0;
+        self.pe_stability_note.clear();
+        self.pe_last_check_s = 0.0;
+        self.pe_prev_fast_p = 0.0;
+        self.pe_prev_fast_amp = 0.0;
+        self.pe_prev_slow_amp = 0.0;
+        self.pe_stable_checks = 0;
+        self.pe_anchors.clear();
+        self.report.pe_samples.clear();
+        self.status_msg = t(
+            "Phase 1/4: Scanning static hot pixels (12 frames)...",
+            "Phase 1/4: Suche statische Hotpixel (12 Bilder)...",
+        )
+        .into();
+    }
+
+    pub fn abort(&mut self) {
+        self.phase = WizardPhase::Idle;
+        self.status_msg = t("Wizard cancelled.", "Assistent abgebrochen.").into();
+    }
+
+    pub fn clean_hot_pixels(&self, frame: &mut CameraFrame) {
+        if self.report.hot_pixels.is_empty() {
+            return;
+        }
+        let w = frame.width;
+        let h = frame.height;
+        for &(x, y) in &self.report.hot_pixels {
+            if x > 0 && x + 1 < w && y > 0 && y + 1 < h {
+                let mut nb = [
+                    frame.pixels[(y - 1) * w + x],
+                    frame.pixels[(y + 1) * w + x],
+                    frame.pixels[y * w + (x - 1)],
+                    frame.pixels[y * w + (x + 1)],
+                ];
+                nb.sort_unstable();
+                frame.pixels[y * w + x] = ((nb[1] as u32 + nb[2] as u32) / 2) as u16;
+            }
+        }
+    }
+
+    pub fn on_frame(
+        &mut self,
+        frame: &CameraFrame,
+        stars: &[DetectedStar],
+        plate_scale: f64,
+        master_clock: Instant,
+        mount_dec_deg: f64,
+        mount_pier_side: i32,
+    ) -> Option<WizardPulse> {
+        match self.phase {
+            WizardPhase::HotPixels => {
+                self.step_hotpixels(frame);
+                None
+            }
+            WizardPhase::Seeing => {
+                self.step_seeing(stars, plate_scale);
+                None
+            }
+            WizardPhase::MountCal => {
+                self.step_mount_cal(stars, plate_scale, mount_dec_deg, mount_pier_side)
+            }
+            WizardPhase::PeriodicError => {
+                self.step_periodic_error(stars, plate_scale, master_clock, mount_pier_side);
+                None
+            }
+            WizardPhase::Idle | WizardPhase::Done => None,
+        }
+    }
+
+    fn nearest_star(
+        stars: &[DetectedStar],
+        target: (f32, f32),
+        max_dist: f32,
+    ) -> Option<(f32, f32)> {
+        stars
+            .iter()
+            .map(|s| (s, (s.x - target.0).hypot(s.y - target.1)))
+            .filter(|&(_, d)| d <= max_dist)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(s, _)| (s.x, s.y))
+    }
+
+    fn multi_star_median_shift(
+        anchors: &[(f32, f32)],
+        stars: &[DetectedStar],
+        max_dist: f32,
+    ) -> Option<(f64, f64)> {
+        let mut dxs = Vec::with_capacity(anchors.len());
+        let mut dys = Vec::with_capacity(anchors.len());
+        for &a in anchors {
+            if let Some((sx, sy)) = Self::nearest_star(stars, a, max_dist) {
+                dxs.push((sx - a.0) as f64);
+                dys.push((sy - a.1) as f64);
+            }
+        }
+        if dxs.is_empty() {
+            return None;
+        }
+        Some((median_f64(&mut dxs)?, median_f64(&mut dys)?))
+    }
+
+    fn step_hotpixels(&mut self, frame: &CameraFrame) {
+        let w = frame.width;
+        let h = frame.height;
+        if w < 10 || h < 10 {
+            return;
+        }
+
+        let mut sample = Vec::with_capacity(4096);
+        let step = (frame.pixels.len() / 4096).max(1);
+        for &v in frame.pixels.iter().step_by(step) {
+            sample.push(v);
+        }
+        sample.sort_unstable();
+        let med = sample[sample.len() / 2] as f32;
+        let mut devs: Vec<f32> = sample.iter().map(|&v| (v as f32 - med).abs()).collect();
+        devs.sort_by(|a, b| a.total_cmp(b));
+        let mad = (devs[devs.len() / 2] * 1.4826).max(2.0);
+        let thresh = med + 7.0 * mad;
+
+        for y in 1..(h - 1) {
+            let row = y * w;
+            for x in 1..(w - 1) {
+                let v = frame.pixels[row + x] as f32;
+                if v > thresh {
+                    let n_max = frame.pixels[(y - 1) * w + x]
+                        .max(frame.pixels[(y + 1) * w + x])
+                        .max(frame.pixels[row + x - 1])
+                        .max(frame.pixels[row + x + 1]) as f32;
+                    if v > n_max * 1.55 + 4.0 * mad {
+                        *self.hp_counts.entry((x, y)).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+
+        self.hp_frames_done += 1;
+        self.status_msg = if is_de() {
+            format!("Phase 1/4: Hotpixel-Scan ({}/{})", self.hp_frames_done, self.hp_frames_target)
+        } else {
+            format!("Phase 1/4: Hot-pixel scan ({}/{})", self.hp_frames_done, self.hp_frames_target)
+        };
+
+        if self.hp_frames_done >= self.hp_frames_target {
+            let min_hits = self.hp_frames_target.saturating_sub(1).max(1);
+            let mut persistent: Vec<(usize, usize)> = self
+                .hp_counts
+                .iter()
+                .filter_map(|(&pos, &cnt)| if cnt >= min_hits { Some(pos) } else { None })
+                .collect();
+            persistent.sort_unstable();
+            self.report.hot_pixels = persistent;
+
+            self.phase = WizardPhase::Seeing;
+            self.seeing_anchors.clear();
+            self.seeing_prev_med = None;
+            self.seeing_deltas.clear();
+            self.status_msg = if is_de() {
+                format!("Phase 2/4: {} permanente Hotpixel gefunden. Messe Seeing...", self.report.hot_pixels.len())
+            } else {
+                format!("Phase 2/4: {} permanent hot pixels found. Measuring seeing...", self.report.hot_pixels.len())
+            };
+        }
+    }
+
+    fn step_seeing(&mut self, stars: &[DetectedStar], plate_scale: f64) {
+        if self.seeing_anchors.is_empty() {
+            if stars.is_empty() {
+                return;
+            }
+            self.seeing_anchors = stars.iter().take(16).map(|s| (s.x, s.y)).collect();
+            self.seeing_prev_med = Some((0.0, 0.0));
+            return;
+        }
+
+        let Some(cur) = Self::multi_star_median_shift(&self.seeing_anchors, stars, 20.0) else {
+            return;
+        };
+
+        if let Some(prev) = self.seeing_prev_med {
+            let dx = (cur.0 - prev.0) * plate_scale;
+            let dy = (cur.1 - prev.1) * plate_scale;
+            self.seeing_deltas.push((dx, dy));
+        }
+        self.seeing_prev_med = Some(cur);
+
+        self.status_msg = if is_de() {
+            format!("Phase 2/4: Seeing-Analyse ({}/{})", self.seeing_deltas.len(), self.seeing_target)
+        } else {
+            format!("Phase 2/4: Seeing analysis ({}/{})", self.seeing_deltas.len(), self.seeing_target)
+        };
+
+        if self.seeing_deltas.len() >= self.seeing_target {
+            let n = self.seeing_deltas.len() as f64;
+            let mx = self.seeing_deltas.iter().map(|d| d.0).sum::<f64>() / n;
+            let my = self.seeing_deltas.iter().map(|d| d.1).sum::<f64>() / n;
+            let var = self
+                .seeing_deltas
+                .iter()
+                .map(|d| (d.0 - mx).powi(2) + (d.1 - my).powi(2))
+                .sum::<f64>()
+                / (2.0 * n);
+            let jitter_as = (var.sqrt() / std::f64::consts::SQRT_2).clamp(0.05, 2.0);
+
+            self.report.seeing_jitter_arcsec = jitter_as;
+            if jitter_as < 0.20 {
+                self.report.seeing_label = t("Good (calm air)", "Gut (ruhige Luft)").into();
+                self.report.rec_min_move_arcsec = 0.08;
+                self.report.rec_aggression_ra = 0.65;
+                self.report.rec_aggression_dec = 0.60;
+            } else if jitter_as < 0.40 {
+                self.report.seeing_label = t("Moderate (average seeing)", "Mittel (normales Seeing)").into();
+                self.report.rec_min_move_arcsec = (jitter_as * 0.50).clamp(0.12, 0.22);
+                self.report.rec_aggression_ra = 0.55;
+                self.report.rec_aggression_dec = 0.50;
+            } else {
+                self.report.seeing_label = t("Turbulent (poor seeing)", "Unruhig (starkes Seeing)").into();
+                self.report.rec_min_move_arcsec = (jitter_as * 0.55).clamp(0.22, 0.36);
+                self.report.rec_aggression_ra = 0.45;
+                self.report.rec_aggression_dec = 0.42;
+            }
+
+            self.phase = WizardPhase::MountCal;
+            self.cal_substep = 0;
+            self.cal_anchors.clear();
+            self.cal_prev_med = None;
+            self.status_msg = t(
+                "Phase 3/4: Multi-star 2D calibration (East / West / North / South)...",
+                "Phase 3/4: Mehrstern-2D-Kalibrierung (Ost / West / Nord / Süd)...",
+            )
+            .into();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 3: MULTI-STAR 2D-KALIBRIERUNG (ROTATION, SPIEGELUNG, BACKLASH)
+    // ------------------------------------------------------------------------
+    fn step_mount_cal(
+        &mut self,
+        stars: &[DetectedStar],
+        plate_scale: f64,
+        mount_dec_deg: f64,
+        mount_pier_side: i32,
+    ) -> Option<WizardPulse> {
+        if self.cal_anchors.is_empty() {
+            if stars.is_empty() {
+                return None;
+            }
+            self.cal_anchors = stars.iter().take(20).map(|s| (s.x, s.y)).collect();
+            self.cal_prev_med = Some((0.0, 0.0));
+            self.cal_substep = 1;
+            self.status_msg = t("Phase 3/4: RA-East step 1/4...", "Phase 3/4: RA-Ost Schritt 1/4...").into();
+            return Some(WizardPulse {
+                ra_dir: Some(2),
+                ra_ms: self.cal_pulse_ms,
+                dec_dir: None,
+                dec_ms: 0,
+            });
+        }
+
+        let cur = Self::multi_star_median_shift(&self.cal_anchors, stars, 40.0)?;
+        let prev = self.cal_prev_med.replace(cur).unwrap_or(cur);
+        let dx = cur.0 - prev.0;
+        let dy = cur.1 - prev.1;
+        let p_ms = self.cal_pulse_ms;
+
+        match self.cal_substep {
+            1..=4 => {
+                self.cal_east_vec.0 += dx;
+                self.cal_east_vec.1 += dy;
+            }
+            9..=12 => {
+                self.cal_north_vec.0 += dx;
+                self.cal_north_vec.1 += dy;
+            }
+            13..=17 => {
+                let expected = self.cal_dec_step_px.max(0.4);
+                let n_len = self.cal_north_vec.0.hypot(self.cal_north_vec.1).max(1e-3);
+                let south_proj = -(dx * self.cal_north_vec.0 + dy * self.cal_north_vec.1) / n_len;
+                if !self.cal_backlash_cleared {
+                    if south_proj < expected * 0.35 {
+                        self.cal_backlash_ms_acc += p_ms as f64;
+                    } else {
+                        let partial =
+                            (1.0 - (south_proj / expected).clamp(0.0, 1.0)) * p_ms as f64;
+                        self.cal_backlash_ms_acc += partial;
+                        self.cal_backlash_cleared = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        self.cal_substep += 1;
+
+        match self.cal_substep {
+            2..=4 => {
+                self.status_msg = if is_de() {
+                    format!("Phase 3/4: RA-Ost Schritt {}/4...", self.cal_substep)
+                } else {
+                    format!("Phase 3/4: RA-East step {}/4...", self.cal_substep)
+                };
+                Some(WizardPulse { ra_dir: Some(2), ra_ms: p_ms, dec_dir: None, dec_ms: 0 })
+            }
+            5..=8 => {
+                self.status_msg = if is_de() {
+                    format!("Phase 3/4: RA-West Rückfahrt {}/4...", self.cal_substep - 4)
+                } else {
+                    format!("Phase 3/4: RA-West return {}/4...", self.cal_substep - 4)
+                };
+                Some(WizardPulse { ra_dir: Some(3), ra_ms: p_ms, dec_dir: None, dec_ms: 0 })
+            }
+            9..=12 => {
+                self.status_msg = if is_de() {
+                    format!("Phase 3/4: DEC-Nord Schritt {}/4...", self.cal_substep - 8)
+                } else {
+                    format!("Phase 3/4: DEC-North step {}/4...", self.cal_substep - 8)
+                };
+                Some(WizardPulse { ra_dir: None, ra_ms: 0, dec_dir: Some(0), dec_ms: p_ms })
+            }
+            13..=17 => {
+                if self.cal_substep == 13 {
+                    self.cal_dec_step_px = self.cal_north_vec.0.hypot(self.cal_north_vec.1) / 4.0;
+                }
+                self.status_msg = if is_de() {
+                    format!("Phase 3/4: DEC-Süd & Backlash-Test {}/5...", self.cal_substep - 12)
+                } else {
+                    format!("Phase 3/4: DEC-South & backlash test {}/5...", self.cal_substep - 12)
+                };
+                Some(WizardPulse { ra_dir: None, ra_ms: 0, dec_dir: Some(1), dec_ms: p_ms })
+            }
+            _ => {
+                let total_s = (4.0 * p_ms as f64) / 1000.0;
+                let e_len = self.cal_east_vec.0.hypot(self.cal_east_vec.1).max(1e-3);
+                let n_len = self.cal_north_vec.0.hypot(self.cal_north_vec.1).max(1e-3);
+
+                let rate_as_s = ((e_len * plate_scale) / total_s.max(0.1)).clamp(1.5, 20.0);
+                let angle_deg = self
+                    .cal_east_vec
+                    .1
+                    .atan2(self.cal_east_vec.0)
+                    .to_degrees()
+                    .rem_euclid(360.0);
+
+                self.report.measured_guide_rate_as_s = rate_as_s;
+                self.report.camera_angle_deg = angle_deg;
+                self.report.dec_backlash_ms = self.cal_backlash_ms_acc.clamp(0.0, 2000.0);
+                self.report.matrix = CalibMatrix {
+                    east_unit: (self.cal_east_vec.0 / e_len, self.cal_east_vec.1 / e_len),
+                    north_unit: (self.cal_north_vec.0 / n_len, self.cal_north_vec.1 / n_len),
+                    cal_dec_deg: mount_dec_deg,
+                    cal_pier_side: mount_pier_side,
+                    valid: true,
+                };
+
+                self.phase = WizardPhase::PeriodicError;
+                self.pe_start_t_s = None;
+                self.pe_elapsed_s = 0.0;
+                self.pe_confidence = 0.0;
+                self.pe_stability_note = t(
+                    "Collecting baseline data (min. 2 min)...",
+                    "Sammle Basisdaten (mind. 2 Min.)...",
+                )
+                .into();
+                self.pe_last_check_s = 0.0;
+                self.pe_stable_checks = 0;
+                self.pe_anchors.clear();
+                self.report.pe_samples.clear();
+                self.report.dec_samples.clear();
+                self.report.dec_drift_arcsec_min = 0.0;
+                self.report.pa_error_arcmin = 0.0;
+                self.status_msg = if is_de() {
+                    format!(
+                        "Phase 4/4: Montierungs-PE-Signatur einlernen (mind. {:.0} s, danach bis stabil)...",
+                        self.pe_scan_duration_s
+                    )
+                } else {
+                    format!(
+                        "Phase 4/4: Learning mount PE signature (min. {:.0} s, then until stable)...",
+                        self.pe_scan_duration_s
+                    )
+                };
+                None
+            }
+        }
+    }
+
+    fn step_periodic_error(
+        &mut self,
+        stars: &[DetectedStar],
+        plate_scale: f64,
+        master_clock: Instant,
+        mount_pier_side: i32,
+    ) {
+        if self.pe_anchors.is_empty() {
+            if stars.is_empty() {
+                return;
+            }
+            self.pe_anchors = stars.iter().take(24).map(|s| (s.x, s.y)).collect();
+            self.pe_start_t_s = Some(master_clock.elapsed().as_secs_f64());
+            return;
+        }
+
+        let Some((med_dx_px, med_dy_px)) =
+            Self::multi_star_median_shift(&self.pe_anchors, stars, 30.0)
+        else {
+            return;
+        };
+
+        let t_master = master_clock.elapsed().as_secs_f64();
+        let start_t = self.pe_start_t_s.unwrap_or(t_master);
+        let elapsed = (t_master - start_t).max(0.0);
+        self.pe_elapsed_s = elapsed;
+
+        // Bereits über die gerade gelernte 2D-Matrix auf echte RA- und DEC-Achsen projizieren!
+        let (ra_as, dec_as) = self.report.matrix.sensor_to_mount(
+            med_dx_px * plate_scale,
+            med_dy_px * plate_scale,
+            mount_pier_side,
+            true,
+        );
+        self.report.pe_samples.push((t_master, ra_as));
+        self.report.dec_samples.push((t_master, dec_as));
+
+        // Alle 10 Sekunden live Spektrum & Kurven-Stabilität prüfen
+        if elapsed >= 25.0 && (elapsed - self.pe_last_check_s) >= 10.0 {
+            self.pe_last_check_s = elapsed;
+            self.analyze_pe_spectrum();
+
+            let fast_p = self.report.fast_pe_period_s;
+            let fast_a = self.report.fast_pe_amp_arcsec;
+            let slow_a = self.report.slow_pe_amp_arcsec;
+
+            if self.pe_prev_fast_p > 0.0 {
+                let dp_fast = (fast_p - self.pe_prev_fast_p).abs();
+                let da_fast = (fast_a - self.pe_prev_fast_amp).abs() / fast_a.max(0.15);
+                let da_slow = (slow_a - self.pe_prev_slow_amp).abs() / slow_a.max(0.5);
+                let stable_now = (!self.report.fast_pe_valid || (dp_fast <= 0.25 && da_fast <= 0.10))
+                    && da_slow <= 0.08;
+                if stable_now {
+                    self.pe_stable_checks += 1;
+                } else {
+                    self.pe_stable_checks = self.pe_stable_checks.saturating_sub(1);
+                }
+            }
+            self.pe_prev_fast_p = fast_p;
+            self.pe_prev_fast_amp = fast_a;
+            self.pe_prev_slow_amp = slow_a;
+
+            let time_q = (elapsed / self.pe_scan_duration_s.max(30.0)).clamp(0.0, 1.0);
+            let snr_q = if self.report.fast_pe_valid {
+                ((self.report.fast_pe_snr - 1.5) / 4.0).clamp(0.2, 1.0)
+            } else {
+                0.75
+            };
+            let stab_q = (self.pe_stable_checks as f64 / 3.0).clamp(0.0, 1.0);
+            // Über 120s hinaus gewinnt die Schnecken-Kurve weiter an Sicherheit (bis ~540s = volle Periode)
+            let cycle_q = (elapsed / 480.0).clamp(0.0, 1.0);
+            let conf = if elapsed < self.pe_scan_duration_s {
+                (0.55 * time_q + 0.25 * snr_q + 0.20 * stab_q).clamp(0.0, 0.78)
+            } else {
+                (0.45 * stab_q + 0.30 * snr_q + 0.25 * cycle_q.max(0.55)).clamp(0.0, 1.0)
+            };
+            self.pe_confidence = conf as f32;
+
+            self.pe_stability_note = if elapsed < self.pe_scan_duration_s {
+                if is_de() {
+                    format!("Basis-Phase: {:.0}/{:.0}s — Modell lernt Montierungskurve...", elapsed, self.pe_scan_duration_s)
+                } else {
+                    format!("Baseline phase: {:.0}/{:.0}s — learning mount curve...", elapsed, self.pe_scan_duration_s)
+                }
+            } else if self.pe_stable_checks >= 3 && conf >= 0.88 {
+                t(
+                    "Curve converged — mount signature fully captured!",
+                    "Kurve stabil — Montierungs-Signatur vollständig erfasst!",
+                )
+                .into()
+            } else if is_de() {
+                format!(
+                    "Feinabgleich ({}/3 stabile Prüfungen, Sicherheit {:.0}%) — ab jetzt manuell übernehmbar",
+                    self.pe_stable_checks.min(3),
+                    conf * 100.0
+                )
+            } else {
+                format!(
+                    "Fine-tuning ({}/3 stable checks, confidence {:.0}%) — ready to accept manually",
+                    self.pe_stable_checks.min(3),
+                    conf * 100.0
+                )
+            };
+        } else if elapsed < 25.0 {
+            self.pe_confidence = (elapsed / self.pe_scan_duration_s.max(60.0) * 0.4).clamp(0.0, 0.25) as f32;
+            self.pe_stability_note = if is_de() {
+                format!("Sammle Erst-Messwerte ({:.0} s)...", elapsed)
+            } else {
+                format!("Collecting initial samples ({:.0} s)...", elapsed)
+            };
+        }
+
+        self.status_msg = if is_de() {
+            format!(
+                "Phase 4/4: PE-Einlernen {:.0}s (Basis {:.0}s) | Sicherheit {:.0}% | {} Sterne",
+                elapsed,
+                self.pe_scan_duration_s,
+                self.pe_confidence * 100.0,
+                self.pe_anchors.len()
+            )
+        } else {
+            format!(
+                "Phase 4/4: PE learning {:.0}s (min {:.0}s) | Confidence {:.0}% | {} stars",
+                elapsed,
+                self.pe_scan_duration_s,
+                self.pe_confidence * 100.0,
+                self.pe_anchors.len()
+            )
+        };
+
+        let min_done = elapsed >= self.pe_scan_duration_s;
+        let auto_converged = min_done
+            && (!self.pe_auto_extend
+                || (self.pe_stable_checks >= 3 && self.pe_confidence >= 0.88)
+                || elapsed >= self.pe_max_duration_s);
+
+        if auto_converged {
+            self.finish_pe_scan_now(false);
+        }
+    }
+
+    /// Schließt den PE-Scan sofort ab (automatisch bei Konvergenz oder manuell durch den Nutzer ab 2 Min.).
+    pub fn finish_pe_scan_now(&mut self, manual_override: bool) {
+        if self.phase != WizardPhase::PeriodicError {
+            return;
+        }
+        self.analyze_pe_spectrum();
+        self.phase = WizardPhase::Done;
+        self.status_msg = if manual_override {
+            if is_de() {
+                format!(
+                    "PE-Scan nach {:.0} s manuell übernommen (Sicherheit {:.0}%)! Ergebnisse jetzt anwenden.",
+                    self.pe_elapsed_s,
+                    self.pe_confidence * 100.0
+                )
+            } else {
+                format!(
+                    "PE scan accepted manually after {:.0} s (confidence {:.0}%)! Apply results now.",
+                    self.pe_elapsed_s,
+                    self.pe_confidence * 100.0
+                )
+            }
+        } else if is_de() {
+            format!(
+                "Montierungs-Signatur vollständig erfasst ({:.0} s, Sicherheit {:.0}%)! Ergebnisse übernehmen.",
+                self.pe_elapsed_s,
+                self.pe_confidence * 100.0
+            )
+        } else {
+            format!(
+                "Mount signature fully captured ({:.0} s, confidence {:.0}%)! Apply results now.",
+                self.pe_elapsed_s,
+                self.pe_confidence * 100.0
+            )
+        };
+    }
+
+    fn analyze_pe_spectrum(&mut self) {
+        let pts = &self.report.pe_samples;
+        if pts.len() < 20 {
+            return;
+        }
+        // Polfehler-Analyse aus unkorrigiertem DEC-Verlauf (lineare Regression -> "/min -> Bogenminuten)
+        let dpts = &self.report.dec_samples;
+        if dpts.len() >= 10 {
+            let dn = dpts.len() as f64;
+            let d_mean_t = dpts.iter().map(|p| p.0).sum::<f64>() / dn;
+            let d_mean_y = dpts.iter().map(|p| p.1).sum::<f64>() / dn;
+            let d_cov: f64 = dpts.iter().map(|p| (p.0 - d_mean_t) * (p.1 - d_mean_y)).sum();
+            let d_var: f64 = dpts
+                .iter()
+                .map(|p| (p.0 - d_mean_t).powi(2))
+                .sum::<f64>()
+                .max(1e-6);
+            let dec_slope_as_s = d_cov / d_var;
+            self.report.dec_drift_arcsec_min = (dec_slope_as_s * 60.0).clamp(-30.0, 30.0);
+            self.report.pa_error_arcmin = self.report.dec_drift_arcsec_min.abs() / 0.2625;
+        }
+        let n = pts.len() as f64;
+        let mean_t = pts.iter().map(|p| p.0).sum::<f64>() / n;
+        let mean_y = pts.iter().map(|p| p.1).sum::<f64>() / n;
+        let cov_ty: f64 = pts.iter().map(|p| (p.0 - mean_t) * (p.1 - mean_y)).sum();
+        let var_t: f64 = pts
+            .iter()
+            .map(|p| (p.0 - mean_t).powi(2))
+            .sum::<f64>()
+            .max(1e-6);
+        let slope = cov_ty / var_t;
+
+        let detrended: Vec<(f64, f64, f64)> = pts
+            .iter()
+            .enumerate()
+            .map(|(i, &(t, y))| {
+                let hann = 0.5 * (1.0 - (TAU * i as f64 / (n - 1.0).max(1.0)).cos());
+                (t, y - (mean_y + slope * (t - mean_t)), hann)
+            })
+            .collect();
+        let w_sum: f64 = detrended.iter().map(|d| d.2).sum::<f64>().max(1e-6);
+
+        let mut best_fast_p = 12.2;
+        let mut best_fast_amp = 0.0;
+        let mut spectrum_amps = Vec::new();
+
+        let mut p = 5.0;
+        while p <= 35.0 {
+            let w = TAU / p;
+            let (mut s_sin, mut s_cos) = (0.0, 0.0);
+            for &(t, y, hann) in &detrended {
+                s_sin += hann * y * (w * t).sin();
+                s_cos += hann * y * (w * t).cos();
+            }
+            let amp = (2.0 / w_sum) * s_sin.hypot(s_cos);
+            spectrum_amps.push(amp);
+            if amp > best_fast_amp {
+                best_fast_amp = amp;
+                best_fast_p = p;
+            }
+            p += 0.1;
+        }
+
+        let noise_floor = median_f64(&mut spectrum_amps).unwrap_or(0.05).max(0.02);
+        let snr = best_fast_amp / noise_floor;
+        let fast_valid = snr >= 2.2 && best_fast_amp >= 0.12;
+
+        let span = pts.last().map(|p| p.0).unwrap_or(0.0) - pts[0].0;
+        let (slow_p, slow_amp) = if span >= 520.0 {
+            let mut bp = 480.0;
+            let mut ba = 0.0;
+            let mut sp = 120.0;
+            while sp <= 600.0 {
+                let w = TAU / sp;
+                let (mut s_sin, mut s_cos) = (0.0, 0.0);
+                for &(t, y) in pts {
+                    let yc = y - mean_y;
+                    s_sin += yc * (w * t).sin();
+                    s_cos += yc * (w * t).cos();
+                }
+                let amp = (2.0 / n) * s_sin.hypot(s_cos);
+                if amp > ba {
+                    ba = amp;
+                    bp = sp;
+                }
+                sp += 10.0;
+            }
+            (bp, ba)
+        } else {
+            let est_amp = (slope.abs() * (480.0 / TAU)).clamp(0.5, 15.0);
+            (480.0, est_amp)
+        };
+
+        self.report.fast_pe_period_s = best_fast_p;
+        self.report.fast_pe_amp_arcsec = best_fast_amp;
+        self.report.fast_pe_snr = snr;
+        self.report.fast_pe_valid = fast_valid;
+        self.report.slow_pe_period_s = slow_p;
+        self.report.slow_pe_amp_arcsec = slow_amp;
+        self.report.slow_pe_valid = true;
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, camera_looping: bool, mount_connected: bool) {
+        ui.heading(t(
+            "Calibration & Alignment Wizard",
+            "Kalibrierungs- & Ausrichtungs-Assistent",
+        ));
+        ui.label(&self.status_msg);
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(mount_connected && !self.is_running(), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(t(
+                            "🎯 Slew to Calibration Spot (Equator)",
+                            "🎯 Zur Kalibrier-Position schwenken (Äquator)",
+                        ))
+                        .min_size(egui::vec2(260.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    self.slew_to_cal_requested = true;
+                }
+                if ui
+                    .add(
+                        egui::Button::new(t("🔄 Test Meridian Flip", "🔄 Meridian-Flip testen"))
+                            .min_size(egui::vec2(170.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    self.flip_requested = true;
+                }
+            });
+            if !mount_connected {
+                ui.colored_label(
+                    egui::Color32::from_rgb(235, 203, 139),
+                    t(
+                        "Connect mount in the 'Hardware' tab for auto-slew & pier side",
+                        "Für Auto-Schwenk & Pier-Seite Montierung im Reiter 'Hardware' verbinden",
+                    ),
+                );
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Slider::new(&mut self.pe_scan_duration_s, 60.0..=300.0)
+                    .step_by(10.0)
+                    .text(t("PE min scan (s)", "PE-Mindestscan (s)")),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.cal_pulse_ms, 200..=1000)
+                    .step_by(50.0)
+                    .text(t("Calibration pulse (ms)", "Kalibrier-Puls (ms)")),
+            );
+        });
+        ui.checkbox(
+            &mut self.pe_auto_extend,
+            t(
+                "Continue learning after minimum duration (2 min) until mount curve converges (max 10 min, stoppable anytime)",
+                "Nach Mindestzeit (2 Min.) automatisch weiterlernen, bis die Montierungskurve stabil sitzt (max. 10 Min., jederzeit abbrechbar)",
+            ),
+        );
+
+        if self.phase == WizardPhase::PeriodicError {
+            ui.add_space(6.0);
+            let min_frac = (self.pe_elapsed_s / self.pe_scan_duration_s.max(1.0)).clamp(0.0, 1.0) as f32;
+            let bar1_txt = if self.pe_elapsed_s < self.pe_scan_duration_s {
+                if is_de() {
+                    format!(
+                        "⏱ Basis-Scan: {:.0} / {:.0} s ({:.0}%)",
+                        self.pe_elapsed_s,
+                        self.pe_scan_duration_s,
+                        min_frac * 100.0
+                    )
+                } else {
+                    format!(
+                        "⏱ Baseline scan: {:.0} / {:.0} s ({:.0}%)",
+                        self.pe_elapsed_s,
+                        self.pe_scan_duration_s,
+                        min_frac * 100.0
+                    )
+                }
+            } else if is_de() {
+                format!(
+                    "✔ Basis-Scan ({:.0} s) fertig — Gesamtzeit {:.0} s (Fein-Lernen aktiv)",
+                    self.pe_scan_duration_s, self.pe_elapsed_s
+                )
+            } else {
+                format!(
+                    "✔ Baseline scan ({:.0} s) done — total {:.0} s (fine-tuning active)",
+                    self.pe_scan_duration_s, self.pe_elapsed_s
+                )
+            };
+            ui.add(egui::ProgressBar::new(min_frac).text(bar1_txt).animate(min_frac < 1.0));
+            ui.add(
+                egui::ProgressBar::new(self.pe_confidence)
+                    .text(format!(
+                        "{}: {:.0}%",
+                        t("🧠 Mount confidence", "🧠 Montierungs-Sicherheit"),
+                        self.pe_confidence * 100.0
+                    ))
+                    .animate(true),
+            );
+            ui.small(&self.pe_stability_note);
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if !self.is_running() {
+                ui.add_enabled_ui(camera_looping, |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(t(
+                                "▶ Start Full 2D Calibration",
+                                "▶ Vollständige 2D-Kalibrierung starten",
+                            ))
+                            .min_size(egui::vec2(260.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        self.start();
+                    }
+                });
+            } else {
+                if ui
+                    .add(
+                        egui::Button::new(t("■ Cancel", "■ Abbrechen"))
+                            .min_size(egui::vec2(140.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.abort();
+                }
+                if self.phase == WizardPhase::PeriodicError && self.pe_elapsed_s >= self.pe_scan_duration_s {
+                    if ui
+                        .add(
+                            egui::Button::new(t(
+                                "✔ Accept Now & Finish Scan",
+                                "✔ Jetzt übernehmen & Scan beenden",
+                            ))
+                            .fill(egui::Color32::from_rgb(44, 96, 68))
+                            .min_size(egui::vec2(330.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        self.finish_pe_scan_now(true);
+                    }
+                }
+            }
+
+            if self.phase == WizardPhase::Done {
+                if ui
+                    .add(
+                        egui::Button::new(t(
+                            "✔ Apply All Results + 2D Matrix",
+                            "✔ Alle Ergebnisse + 2D-Matrix übernehmen",
+                        ))
+                        .min_size(egui::vec2(290.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.apply_requested = true;
+                }
+            }
+        });
+
+        ui.separator();
+
+        egui::Grid::new("wizard_results_grid")
+            .num_columns(2)
+            .spacing([24.0, 8.0])
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong(t("1. Static Hot-Pixel Map", "1. Statische Hotpixel-Karte"));
+                ui.label(if is_de() {
+                    format!(
+                        "{} permanente Hotpixel erkannt (werden live per Median entfernt)",
+                        self.report.hot_pixels.len()
+                    )
+                } else {
+                    format!(
+                        "{} permanent hot pixels detected (removed live via median filter)",
+                        self.report.hot_pixels.len()
+                    )
+                });
+                ui.end_row();
+
+                ui.strong(t("2. Current Seeing (Multi-Star)", "2. Heutiges Seeing (Mehrstern)"));
+                ui.label(format!(
+                    "{} | Jitter {:.2}\" → Min-Move {:.2}\", Agg RA {:.2} / DEC {:.2}",
+                    self.report.seeing_label,
+                    self.report.seeing_jitter_arcsec,
+                    self.report.rec_min_move_arcsec,
+                    self.report.rec_aggression_ra,
+                    self.report.rec_aggression_dec,
+                ));
+                ui.end_row();
+
+                ui.strong(t("3. 2D Matrix, Pier & Backlash", "3. 2D-Matrix, Pier & Getriebespiel"));
+                let pier_lbl = if self.report.matrix.cal_pier_side == 0 {
+                    t("East", "Ost")
+                } else {
+                    "West"
+                };
+                ui.label(if is_de() {
+                    format!(
+                        "Rate {:.2}\"/s | Winkel {:.1}° | Cal-Dec {:+.1}° | Pier {} | Backlash ~{:.0} ms",
+                        self.report.measured_guide_rate_as_s,
+                        self.report.camera_angle_deg,
+                        self.report.matrix.cal_dec_deg,
+                        pier_lbl,
+                        self.report.dec_backlash_ms,
+                    )
+                } else {
+                    format!(
+                        "Rate {:.2}\"/s | Angle {:.1}° | Cal-Dec {:+.1}° | Pier {} | Backlash ~{:.0} ms",
+                        self.report.measured_guide_rate_as_s,
+                        self.report.camera_angle_deg,
+                        self.report.matrix.cal_dec_deg,
+                        pier_lbl,
+                        self.report.dec_backlash_ms,
+                    )
+                });
+                ui.end_row();
+
+                ui.strong(t("4. Periodic Error (PPEC)", "4. Periodenfehler (PPEC)"));
+                let fast_status = if self.report.fast_pe_valid {
+                    format!(
+                        "{:.1}s (±{:.2}\", SNR {:.1} — {})",
+                        self.report.fast_pe_period_s,
+                        self.report.fast_pe_amp_arcsec,
+                        self.report.fast_pe_snr,
+                        t("ACTIVE", "AKTIV")
+                    )
+                } else if is_de() {
+                    format!("kein signifikanter schneller PE (SNR {:.1} — AUS)", self.report.fast_pe_snr)
+                } else {
+                    format!("no significant fast PE (SNR {:.1} — OFF)", self.report.fast_pe_snr)
+                };
+                ui.label(if is_de() {
+                    format!(
+                        "Schnell: {}  |  Langsam: {:.0}s (~±{:.2}\")",
+                        fast_status, self.report.slow_pe_period_s, self.report.slow_pe_amp_arcsec,
+                    )
+                } else {
+                    format!(
+                        "Fast: {}  |  Slow: {:.0}s (~±{:.2}\")",
+                        fast_status, self.report.slow_pe_period_s, self.report.slow_pe_amp_arcsec,
+                    )
+                });
+                ui.end_row();
+
+                ui.strong(t("5. Polar Alignment Error", "5. Polfehler (Einnordung)"));
+                let pa = self.report.pa_error_arcmin;
+                let pa_rating = if pa < 2.0 {
+                    t("✔ Excellent", "✔ Exzellent")
+                } else if pa < 5.0 {
+                    t("✔ Good", "✔ Gut")
+                } else if pa < 15.0 {
+                    t("⚠ Moderate (feed-forward helps)", "⚠ Mittel (Vorsteuerung hilft)")
+                } else {
+                    t("❌ High — refine polar alignment!", "❌ Stark — Einnordung nachjustieren!")
+                };
+                let rec_dec_str = if self.report.dec_drift_arcsec_min > 0.15 {
+                    t("Recommended: South only", "Empfohlen: Nur Süd")
+                } else if self.report.dec_drift_arcsec_min < -0.15 {
+                    t("Recommended: North only", "Empfohlen: Nur Nord")
+                } else {
+                    t("Recommended: Both", "Empfohlen: Beide")
+                };
+                ui.label(if is_de() {
+                    format!(
+                        "DEC-Drift {:+.2}\"/min → Mindest-Polfehler ~{:.1}' ({}) | {}",
+                        self.report.dec_drift_arcsec_min, pa, pa_rating, rec_dec_str
+                    )
+                } else {
+                    format!(
+                        "DEC drift {:+.2}\"/min → min polar error ~{:.1}' ({}) | {}",
+                        self.report.dec_drift_arcsec_min, pa, pa_rating, rec_dec_str
+                    )
+                });
+                ui.end_row();
+            });
+
+        if self.report.pe_samples.len() >= 2 {
+            ui.add_space(10.0);
+            ui.strong(t(
+                "Unguided Multi-Star RA Curve (Periodic Error Scan):",
+                "Ungeführter Mehrstern-RA-Verlauf (Periodenfehler-Scan):",
+            ));
+            let avail = egui::vec2(ui.available_width().max(200.0), 170.0);
+            let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(20, 24, 34));
+
+            let t0 = self.report.pe_samples[0].0;
+            let t_span = (self.report.pe_samples.last().unwrap().0 - t0).max(1.0);
+            let y_abs = self
+                .report
+                .pe_samples
+                .iter()
+                .map(|p| p.1.abs())
+                .fold(1.5_f64, f64::max);
+
+            let pts: Vec<egui::Pos2> = self
+                .report
+                .pe_samples
+                .iter()
+                .map(|&(t, y)| {
+                    let fx = ((t - t0) / t_span) as f32;
+                    let fy = (0.5 - (y / (2.0 * y_abs)) as f32).clamp(0.05, 0.95);
+                    egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height())
+                })
+                .collect();
+
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left(), rect.center().y),
+                    egui::pos2(rect.right(), rect.center().y),
+                ],
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(50, 58, 76)),
+            );
+            painter.add(egui::Shape::line(
+                pts,
+                egui::Stroke::new(2.0, egui::Color32::from_rgb(97, 175, 239)),
+            ));
+            if self.report.dec_samples.len() >= 2 {
+                let dpts: Vec<egui::Pos2> = self
+                    .report
+                    .dec_samples
+                    .iter()
+                    .map(|&(t, y)| {
+                        let fx = ((t - t0) / t_span) as f32;
+                        let fy = (0.5 - (y / (2.0 * y_abs)) as f32).clamp(0.05, 0.95);
+                        egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height())
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(
+                    dpts,
+                    egui::Stroke::new(1.8, egui::Color32::from_rgb(224, 108, 117)),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calib_matrix_mount_to_sensor_is_exact_inverse() {
+        let ang = 37.0_f64.to_radians();
+        let m = CalibMatrix {
+            east_unit: (ang.cos(), ang.sin()),
+            north_unit: (-ang.sin(), ang.cos()),
+            cal_dec_deg: 20.0,
+            cal_pier_side: 0,
+            valid: true,
+        };
+        for pier in [0, 1] {
+            let (ra, dec) = m.sensor_to_mount(1.75, -0.85, pier, true);
+            let (sx, sy) = m.mount_to_sensor(ra, dec, pier, true);
+            assert!((sx - 1.75).abs() < 1e-9);
+            assert!((sy - (-0.85)).abs() < 1e-9);
+        }
+    }
+}

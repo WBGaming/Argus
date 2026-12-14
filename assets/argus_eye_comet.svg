@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgComet" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#131928"/>
+      <stop offset="100%" stop-color="#080B12"/>
+    </linearGradient>
+    <linearGradient id="cometEyeStroke" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#5BA8E8"/>
+      <stop offset="50%" stop-color="#EAF7FC"/>
+      <stop offset="100%" stop-color="#5BA8E8"/>
+    </linearGradient>
+    <radialGradient id="cometGlow" cx="52%" cy="48%" r="50%">
+      <stop offset="0%" stop-color="#224258"/>
+      <stop offset="65%" stop-color="#111C2D"/>
+      <stop offset="100%" stop-color="#0C111C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tailGrad" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF2C2"/>
+      <stop offset="45%" stop-color="#F5B454"/>
+      <stop offset="100%" stop-color="#D96E2B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Argus Panoptes: Kometen- / Asteroiden-Tracking (Sternschnuppe als Pupille, 0 Überlappung) -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgComet)"/>
+
+  <!-- Dezenter Hintergrund-Glow -->
+  <circle cx="256" cy="256" r="96" fill="url(#cometGlow)"/>
+
+  <!-- Durchgehende, saubere Augen-Kontur (identisch zu argus_eye_open) -->
+  <path
+    d="M68 256 C132 104, 380 104, 444 256 C380 408, 132 408, 68 256 Z"
+    fill="none"
+    stroke="url(#cometEyeStroke)"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+
+  <!-- 4 präzise geteilte Iris-Bögen (r=76) -->
+  <g fill="none" stroke="#76B8CC" stroke-width="16" stroke-linecap="round">
+    <path d="M 282.0 184.6 A 76 76 0 0 1 327.4 230.0"/>
+    <path d="M 327.4 282.0 A 76 76 0 0 1 282.0 327.4"/>
+    <path d="M 230.0 327.4 A 76 76 0 0 1 184.6 282.0"/>
+    <path d="M 184.6 230.0 A 76 76 0 0 1 230.0 184.6"/>
+  </g>
+
+  <!-- 4 deckende Fadenkreuz-Balken in den Iris-Lücken -->
+  <g stroke="#EAF7FC" stroke-width="12" stroke-linecap="round">
+    <line x1="256" y1="168" x2="256" y2="194"/>
+    <line x1="256" y1="318" x2="256" y2="344"/>
+    <line x1="168" y1="256" x2="194" y2="256"/>
+    <line x1="318" y1="256" x2="344" y2="256"/>
+  </g>
+
+  <!-- Sternschnuppen-Schweif (diagonal nach links unten, sauber freigestellt mit >14px Abstand) -->
+  <path
+    d="M 263.8 229.8 Q 242 256, 218 294 Q 256 270, 282.2 248.2 Z"
+    fill="url(#tailGrad)"
+  />
+
+  <!-- Heller 4-Zacken-Stern als Kopf der Sternschnuppe -->
+  <path
+    d="M278 208 C281 226, 286 231, 304 234 C286 237, 281 242, 278 260 C275 242, 270 237, 252 234 C270 231, 275 226, 278 208 Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Warm-oranger Kometen-Akzentstern oben rechts -->
+  <circle cx="392" cy="134" r="12" fill="#F5B454"/>
+</svg>
