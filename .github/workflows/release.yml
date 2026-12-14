@@ -166,6 +166,8 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.B2_APT_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APT_APP_KEY }}
           AWS_DEFAULT_REGION: eu-central-003
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           B2_ENDPOINT: https://s3.eu-central-003.backblazeb2.com
           B2_BUCKET: argus-guiding-apt
           GPG_PRIV: ${{ secrets.APT_GPG_PRIVATE_KEY }}
@@ -176,11 +178,13 @@ jobs:
             exit 0
           fi
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev apt-utils gnupg awscli
+          sudo apt-get install -y dpkg-dev apt-utils gnupg
+          aws --version
 
-          # Import signing key
-          printf '%s' "$GPG_PRIV" | gpg --batch --import
+          # Import signing key (strip Windows CRLF if pasted from Windows clipboard)
+          printf '%s\n' "$GPG_PRIV" | tr -d '\r' | gpg --batch --import
           KEY_FP=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          echo "Using GPG fingerprint: $KEY_FP"
 
           mkdir -p apt-repo/pool/main/a/argus apt-repo/dists/stable/main/binary-amd64 apt-repo/dists/stable/main/binary-arm64
 
@@ -209,12 +213,12 @@ jobs:
             release dists/stable > dists/stable/Release
 
           # Sign Release -> Release.gpg & InRelease
-          GPG_OPTS="--batch --yes --pinentry-mode loopback --local-user ${KEY_FP}"
-          if [ -n "$GPG_PASS" ]; then
-            GPG_OPTS="$GPG_OPTS --passphrase ${GPG_PASS}"
-          fi
-          gpg $GPG_OPTS --armor --detach-sign --output dists/stable/Release.gpg dists/stable/Release
-          gpg $GPG_OPTS --clearsign --output dists/stable/InRelease dists/stable/Release
+          gpg --batch --yes --pinentry-mode loopback --passphrase "${GPG_PASS:-}" \
+            --local-user "${KEY_FP}" --armor --detach-sign \
+            --output dists/stable/Release.gpg dists/stable/Release
+          gpg --batch --yes --pinentry-mode loopback --passphrase "${GPG_PASS:-}" \
+            --local-user "${KEY_FP}" --clearsign \
+            --output dists/stable/InRelease dists/stable/Release
 
           # Sync to Backblaze B2 (argus-guiding-apt)
           aws s3 sync . "s3://${B2_BUCKET}/" --endpoint-url "$B2_ENDPOINT" --delete
