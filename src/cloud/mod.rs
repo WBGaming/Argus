@@ -244,11 +244,22 @@ pub fn fetch_manifest(base_url: &str) -> Result<RemoteManifest> {
         .build()?;
     let resp = client.get(&url).send().with_context(|| format!("GET {url}"))?;
     if !resp.status().is_success() {
-        anyhow::bail!("CDN antwortete mit HTTP {} auf {}", resp.status(), url);
+        anyhow::bail!(
+            "{} HTTP {} ({url})",
+            t("CDN returned", "CDN antwortete mit"),
+            resp.status()
+        );
     }
-    let manifest: RemoteManifest = resp
-        .json()
-        .with_context(|| format!("Ungültiges manifest.json von {url}"))?;
+    let raw_text = resp
+        .text()
+        .with_context(|| format!("Read {url}"))?;
+    let clean_text = raw_text.trim_start_matches('\u{FEFF}').trim();
+    let manifest: RemoteManifest = serde_json::from_str(clean_text).with_context(|| {
+        format!(
+            "{} {url}",
+            t("Invalid manifest.json from", "Ungültiges manifest.json von")
+        )
+    })?;
     Ok(manifest)
 }
 
