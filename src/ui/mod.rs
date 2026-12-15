@@ -633,8 +633,11 @@ impl ArgusApp {
 
         let mut corrector = NeuralCorrector::new();
         if corrector
-            .load(model_mgr.env(), "models/corrector_v2.onnx")
+            .load(model_mgr.env(), "models/corrector_v3.onnx")
             .is_err()
+            && corrector
+                .load(model_mgr.env(), "models/corrector_v2.onnx")
+                .is_err()
         {
             let _ = corrector.load(model_mgr.env(), "models/corrector_v1.onnx");
         }

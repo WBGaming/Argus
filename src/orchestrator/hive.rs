@@ -42,7 +42,11 @@ impl HiveEngine {
 
     pub fn reload(&mut self, env: &Environment) -> Result<()> {
         self.last_error = None;
-        let preferred = if crate::cloud::resolve_model_file(Path::new("models/argus_hive_v2.onnx"))
+        let preferred = if let Some(p) =
+            crate::cloud::resolve_model_file(Path::new("models/argus_hive_v3.onnx"))
+        {
+            p
+        } else if crate::cloud::resolve_model_file(Path::new("models/argus_hive_v2.onnx"))
             .is_some()
             && self.model_path == "models/argus_hive.onnx"
         {
