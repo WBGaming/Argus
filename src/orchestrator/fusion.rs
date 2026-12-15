@@ -1176,11 +1176,22 @@ impl StarOrchestrator {
                     }
                 }
 
+                // Σ(w·σ)² gilt nur für unabhängige Sternfehler. Benachbarte Sterne teilen sich aber
+                // dieselbe Seeing-Zelle (korrelierte Fehler); genau das hat Hive mit seiner eigenen
+                // NLL-trainierten Unsicherheit gelernt. Das Maximum aus beiden ist konservativ:
+                // Hive darf die Unsicherheit anheben, aber nie unter die Unabhängigkeits-Schranke drücken.
+                let combine = |indep: f64, hive: f32| -> f64 {
+                    if hive.is_finite() {
+                        indep.max(hive as f64)
+                    } else {
+                        indep
+                    }
+                };
                 (
                     out.dx_px as f64,
                     out.dy_px as f64,
-                    var_x.sqrt().max(0.01),
-                    var_y.sqrt().max(0.01),
+                    combine(var_x.sqrt(), out.sigma_x_px).max(0.01),
+                    combine(var_y.sqrt(), out.sigma_y_px).max(0.01),
                     used.max(1),
                 )
             } else {

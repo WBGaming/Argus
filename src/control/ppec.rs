@@ -59,6 +59,8 @@ struct MountPeSignature {
     slow_b: [f64; 2],
     empirical_table: Vec<f64>,
     valid: bool,
+    /// |cos(Dec)| beim Einlernen der Kurve (None = unbekannt, z. B. ohne Montierungsverbindung)
+    cos_dec: Option<f64>,
 }
 
 impl MountPeSignature {
@@ -228,7 +230,14 @@ pub struct AdaptivePpec {
     last_slow_snr: f64,
 
     bg_running: Arc<AtomicBool>,
-    bg_result: Arc<Mutex<Option<RefinedModel>>>,
+    /// Ergebnis der Hintergrund-Analyse, markiert mit der Epoche, in der sie gestartet wurde
+    bg_result: Arc<Mutex<Option<(u64, RefinedModel)>>>,
+    /// Wird bei jedem Phasenbruch (Schwenk, Reset, Profil-Import) erhöht; ältere Analysen werden verworfen
+    bg_epoch: u64,
+    /// Aktuelle Deklination der Montierung (für die erwartete cos(Dec)-Skala beim Re-Lock)
+    cur_dec_deg: Option<f64>,
+    /// |cos(Dec)|, bei der die aktuellen Koeffizienten gelernt wurden (bleibt beim Schwenk stehen)
+    model_cos_dec: Option<f64>,
 
     // Gespeicherte Montierungs-Signatur & Post-Slew Phase-Re-Lock
     signature: MountPeSignature,
@@ -271,6 +280,9 @@ impl AdaptivePpec {
             last_slow_snr: 0.0,
             bg_running: Arc::new(AtomicBool::new(false)),
             bg_result: Arc::new(Mutex::new(None)),
+            bg_epoch: 0,
+            cur_dec_deg: None,
+            model_cos_dec: None,
             signature: MountPeSignature::default(),
             relock_phase: RelockPhase::Inactive,
             relock_start_t_s: 0.0,
@@ -306,9 +318,8 @@ impl AdaptivePpec {
         self.refinement_count = 0;
         self.last_fast_snr = 0.0;
         self.last_slow_snr = 0.0;
-        if let Ok(mut g) = self.bg_result.lock() {
-            *g = None;
-        }
+        self.invalidate_background_results();
+        self.model_cos_dec = None;
         self.signature = MountPeSignature::default();
         self.relock_phase = RelockPhase::Inactive;
         self.relock_samples.clear();
@@ -338,7 +349,34 @@ impl AdaptivePpec {
                 slow_b: [self.b[2], self.b[3]],
                 empirical_table: self.empirical_table.clone(),
                 valid: true,
+                cos_dec: self.model_cos_dec,
             };
+        }
+    }
+
+    /// Meldet die aktuelle Deklination (None, wenn keine Montierung verbunden ist).
+    pub fn set_declination_deg(&mut self, dec_deg: Option<f64>) {
+        self.cur_dec_deg = dec_deg.filter(|d| d.is_finite());
+    }
+
+    fn cur_cos_dec(&self) -> Option<f64> {
+        self.cur_dec_deg.map(|d| d.to_radians().cos().abs().max(0.05))
+    }
+
+    /// Erwartete Amplituden-Skala der gespeicherten Kurve an der aktuellen Deklination
+    /// (RA-PE am Himmel ∝ cos Dec). None, wenn eine der beiden Deklinationen unbekannt ist.
+    fn expected_relock_scale(&self) -> Option<f64> {
+        match (self.signature.cos_dec, self.cur_cos_dec()) {
+            (Some(c_sig), Some(c_now)) => Some((c_now / c_sig).clamp(0.25, 2.2)),
+            _ => None,
+        }
+    }
+
+    /// Verwirft laufende und fertige Hintergrund-Analysen (sie beziehen sich auf eine alte Phasenlage).
+    fn invalidate_background_results(&mut self) {
+        self.bg_epoch = self.bg_epoch.wrapping_add(1);
+        if let Ok(mut g) = self.bg_result.lock() {
+            *g = None;
         }
     }
 
@@ -378,9 +416,7 @@ impl AdaptivePpec {
         self.prev_t_s = None;
         self.prev_res_ra = None;
         self.last_refine_t_s = t_s;
-        if let Ok(mut g) = self.bg_result.lock() {
-            *g = None;
-        }
+        self.invalidate_background_results();
 
         if self.signature.valid {
             // Aktuelle Koeffizienten auf 0 bis zum Einrasten -> drückt niemals phasenverkehrt!
@@ -459,11 +495,10 @@ impl AdaptivePpec {
                 .iter()
                 .map(|&(t, y)| (t, y - sc * self.signature.eval_slow(t + shift_s)))
                 .collect();
-            let mean_r = residual.iter().map(|p| p.1).sum::<f64>() / residual.len() as f64;
-            let centered: Vec<(f64, f64)> =
-                residual.iter().map(|&(t, r)| (t, r - mean_r)).collect();
-            let (fa0, fb0) = hann_fourier_coeffs(&centered, self.fast_period_s, 1.0);
-            let (fa1, fb1) = hann_fourier_coeffs(&centered, self.fast_period_s, 2.0);
+            // Auf 1–4 Ritzelperioden ist ein Hann-Fourier-Schätzer durch Leckeffekte verzerrt:
+            // stattdessen Kleinste-Quadrate mit Offset + Drift als Störterme.
+            let (fa0, fb0, fa1, fb1) =
+                fit_fast_harmonics_ls(&residual, self.fast_period_s).unwrap_or((0.0, 0.0, 0.0, 0.0));
             self.a[0] = fa0.clamp(-3.5, 3.5);
             self.b[0] = fb0.clamp(-3.5, 3.5);
             self.a[1] = fa1.clamp(-2.0, 2.0);
@@ -471,6 +506,7 @@ impl AdaptivePpec {
         }
 
         self.samples = self.samples.max(40);
+        self.model_cos_dec = self.cur_cos_dec();
         self.relock_phase = RelockPhase::Locked;
         self.relock_ramp_frames = 0;
         self.relock_status_text = if crate::ui::i18n::is_de() {
@@ -531,6 +567,9 @@ impl AdaptivePpec {
             return true;
         }
         self.relock_samples.push((t_s, open_loop_ra));
+        // Im Sidereal-Modus kommt die Open-Loop-Position direkt von außen: weiterführen, damit die
+        // Kurve beim Übergang ins normale Guiding (Anker neu genullt) nicht springt.
+        self.open_loop_pos = open_loop_ra;
         self.push_open_loop_sample(t_s, open_loop_ra);
 
         let elapsed = match (self.relock_samples.first(), self.relock_samples.last()) {
@@ -609,6 +648,22 @@ impl AdaptivePpec {
             project_perp(&y_raw, &mut y_p);
             let norm_y2: f64 = y_p.iter().map(|v| v * v).sum();
 
+            // Messrauschen (Seeing) robust aus zweiten Differenzen der bereinigten Kurve (Offset und
+            // Ritzel schon herausprojiziert, Steigung der Schnecke fällt bei Δ² weg):
+            // weißes Rauschen => Var(Δ²y) = 6σ²  =>  σ ≈ 1.4826·MAD(Δ²y)/√6.
+            // Ohne diese Schätzung wirkt das Posterior viel zu sicher, weil die Skala Rauschen mitfittet.
+            let mut d2: Vec<f64> = y_p.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).collect();
+            let noise_var = (1.4826 * median_f64(&mut d2) / 6.0_f64.sqrt()).max(0.06).powi(2);
+
+            // cos(Dec)-Skala: bei bekannter Deklination vor/nach dem Schwenk ist sie physikalisch
+            // festgelegt (enger Prior). Frei gefittet ist sie mit der Phase fast entartet: auf 15–45 s
+            // einer 480-s-Schnecke sieht man im Wesentlichen nur eine Steigung.
+            let (alpha0, alpha_sd) = match self.expected_relock_scale() {
+                Some(a) => (a, 0.12),
+                None => (1.0, 0.60),
+            };
+            let lambda = noise_var / (alpha_sd * alpha_sd);
+
             // Hilfsfunktion: exakter skaleninvarianter Variable-Projection-SSE für Kandidat `shift`
             let mut m_raw = vec![0.0_f64; n];
             let mut m_p = vec![0.0_f64; n];
@@ -619,16 +674,11 @@ impl AdaptivePpec {
                 project_perp(&m_raw, &mut m_p);
                 let norm_m2: f64 = m_p.iter().map(|v| v * v).sum();
                 let dot_ym: f64 = y_p.iter().zip(m_p.iter()).map(|(a, b)| a * b).sum();
-                // cos(Dec)-Skala α ∈ [0.25, 2.20] analytisch optimal bestimmen
-                let alpha = if norm_m2 > 1e-6 {
-                    (dot_ym / norm_m2).clamp(0.25, 2.20)
-                } else {
-                    1.0
-                };
+                // Ridge-Schätzung der Skala mit Gauß-Prior α ~ N(α0, alpha_sd²), analytisch:
+                // min ‖y − α·m‖² + λ(α − α0)²  =>  α = (⟨y,m⟩ + λ·α0) / (‖m‖² + λ)
+                let alpha = ((dot_ym + lambda * alpha0) / (norm_m2 + lambda)).clamp(0.25, 2.20);
                 let sse_raw = (norm_y2 - 2.0 * alpha * dot_ym + alpha * alpha * norm_m2).max(0.0);
-                // Minimaler Prior Richtung α≈1 verhindert, dass flache Bereiche Rauschen hochskalieren
-                let scale_reg = 0.015 * (alpha - 1.0).powi(2) * (norm_y2 / n as f64).max(0.02);
-                (sse_raw + scale_reg, alpha)
+                (sse_raw + lambda * (alpha - alpha0).powi(2), alpha)
             };
 
             // 2) Grobe Suche über 120 Phasen (alle 3° der Schnecke)
@@ -651,9 +701,11 @@ impl AdaptivePpec {
 
             // 3) Bayesianische Posterior-Verteilung über alle 120 Phasen berechnen
             let dof = (n as f64 - q_basis.len() as f64 - 1.0).max(4.0);
-            // Konservativer Rauschboden (0.06") + 1.35× Korrelations-Temperatur
-            let sigma2 = (min_sse / dof).max(0.06_f64.powi(2));
-            let temp = 2.0 * sigma2 * 1.35;
+            // Rauschvarianz: Maximum aus Fit-Residuum und unabhängiger Differenz-Schätzung.
+            // 2× Temperatur deckt zeitlich korreliertes Seeing und unmodellierte RA-Drift ab
+            // (Monte-Carlo: halbiert falsche Locks unter Drift gegenüber 1.35×).
+            let sigma2 = (min_sse / dof).max(noise_var);
+            let temp = 2.0 * sigma2 * 2.0;
             let mut weights = vec![0.0_f64; steps];
             let mut w_sum = 0.0_f64;
             for i in 0..steps {
@@ -747,7 +799,10 @@ impl AdaptivePpec {
 
             if fast_lock || medium_lock || elapsed >= self.relock_max_s {
                 let pts_owned = self.relock_samples.clone();
-                if conf >= 0.40 {
+                // Beim Timeout nur übernehmen, wenn die Phase eindeutig ist: Eine falsche Phase
+                // drückt die Montierung dauerhaft in die falsche Richtung (schlimmer als gar keine PPEC).
+                let accept = fast_lock || medium_lock || (peak_mass >= 0.62 && conf >= 0.55);
+                if accept {
                     self.apply_locked_phase(fine_best_shift, fine_best_alpha, &pts_owned);
                 } else {
                     self.relock_phase = RelockPhase::Inactive;
@@ -909,6 +964,7 @@ impl AdaptivePpec {
                 slow_b: prof.slow_sig_b,
                 empirical_table: prof.empirical_table.clone(),
                 valid: true,
+                cos_dec: None,
             };
         }
     }
@@ -971,12 +1027,13 @@ impl AdaptivePpec {
         let cur_slow = self.slow_period_s;
         let running_flag = Arc::clone(&self.bg_running);
         let result_slot = Arc::clone(&self.bg_result);
+        let epoch = self.bg_epoch;
 
         thread::spawn(move || {
             let res = run_background_analysis(&pts, cur_fast, cur_slow);
             if let Some(model) = res {
                 if let Ok(mut guard) = result_slot.lock() {
-                    *guard = Some(model);
+                    *guard = Some((epoch, model));
                 }
             }
             running_flag.store(false, Ordering::Release);
@@ -1027,15 +1084,21 @@ impl AdaptivePpec {
         }
 
         self.refinement_count += 1;
+        self.model_cos_dec = self.cur_cos_dec();
         self.capture_signature();
     }
 
     /// Übernimmt fertige Hintergrund-Verfeinerungen lockfrei in den Live-Regler.
     pub fn poll_refinement(&mut self) -> Option<String> {
-        let model = {
+        let (epoch, model) = {
             let mut guard = self.bg_result.try_lock().ok()?;
             guard.take()
         }?;
+        // Vor einem Schwenk/Reset gestartete Analysen kennen die neue Phase nicht -> verwerfen.
+        // Während des Re-Locks ebenfalls nichts übernehmen (Kurve wird gerade neu eingerastet).
+        if epoch != self.bg_epoch || self.relock_phase == RelockPhase::Relocking {
+            return None;
+        }
         let span_m = model.span_minutes;
         let emp = model.empirical_table.is_some();
         self.apply_refined_model(model, false);
@@ -1126,6 +1189,7 @@ impl AdaptivePpec {
                     }
 
                     self.samples += 1;
+                    self.model_cos_dec = self.cur_cos_dec();
                 }
             }
         }
@@ -1256,6 +1320,63 @@ fn hann_fourier_coeffs(pts: &[(f64, f64)], period_s: f64, harmonic: f64) -> (f64
     } else {
         (2.0 * s_sin / w_sum, 2.0 * s_cos / w_sum)
     }
+}
+
+/// Kleinste-Quadrate-Fit von y ≈ c0 + c1·t + a1 sin ωt + b1 cos ωt + a2 sin 2ωt + b2 cos 2ωt.
+/// Liefert (a1, b1, a2, b2) oder None bei zu wenigen Punkten / singulärem System.
+fn fit_fast_harmonics_ls(pts: &[(f64, f64)], period_s: f64) -> Option<(f64, f64, f64, f64)> {
+    const M: usize = 6;
+    if pts.len() < 10 || period_s <= 0.0 {
+        return None;
+    }
+    let w = TAU / period_s;
+    let t0 = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
+    let mut ata = [[0.0_f64; M]; M];
+    let mut aty = [0.0_f64; M];
+    for &(t, y) in pts {
+        let row = [
+            1.0,
+            t - t0,
+            (w * t).sin(),
+            (w * t).cos(),
+            (2.0 * w * t).sin(),
+            (2.0 * w * t).cos(),
+        ];
+        for i in 0..M {
+            aty[i] += row[i] * y;
+            for j in 0..M {
+                ata[i][j] += row[i] * row[j];
+            }
+        }
+    }
+    // Gauß-Elimination mit Spaltenpivot (6×6) + winzige Tikhonov-Regularisierung
+    for (i, r) in ata.iter_mut().enumerate() {
+        r[i] += 1e-9;
+    }
+    for col in 0..M {
+        let piv = (col..M).max_by(|&a, &b| ata[a][col].abs().total_cmp(&ata[b][col].abs()))?;
+        if ata[piv][col].abs() < 1e-9 {
+            return None;
+        }
+        ata.swap(col, piv);
+        aty.swap(col, piv);
+        for r in (col + 1)..M {
+            let f = ata[r][col] / ata[col][col];
+            for c in col..M {
+                ata[r][c] -= f * ata[col][c];
+            }
+            aty[r] -= f * aty[col];
+        }
+    }
+    let mut x = [0.0_f64; M];
+    for i in (0..M).rev() {
+        let mut acc = aty[i];
+        for j in (i + 1)..M {
+            acc -= ata[i][j] * x[j];
+        }
+        x[i] = acc / ata[i][i];
+    }
+    x.iter().all(|v| v.is_finite()).then_some((x[2], x[3], x[4], x[5]))
 }
 
 fn run_background_analysis(
@@ -1555,6 +1676,198 @@ mod tests {
             locked_at.unwrap() <= 25,
             "Schnell-Re-Lock sollte in <= 25 s einrasten (brauchte {:?} s)",
             locked_at
+        );
+    }
+
+    /// Deterministischer Gauß-Generator (LCG + Box-Muller), damit Tests ohne `rand` reproduzierbar bleiben.
+    struct TestRng(u64);
+    impl TestRng {
+        fn uniform(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        }
+        fn gauss(&mut self) -> f64 {
+            let u1 = self.uniform();
+            let u2 = self.uniform();
+            (-2.0 * u1.ln()).sqrt() * (TAU * u2).cos()
+        }
+    }
+
+    /// Ergebnis eines simulierten Schwenks: (eingerastet?, |Phasenfehler| s,
+    /// RMS(Modell − Wahrheit) / RMS(Wahrheit) über die 240 s nach dem Lock).
+    fn simulate_noisy_relock(seed: u64, cos_new: f64, drift_as_s: f64, seeing_as: f64) -> (bool, f64, f64) {
+        let mut rng = TestRng(seed);
+        let p_slow = 480.0;
+        let p_fast = 12.2;
+        let ph1 = rng.uniform() * TAU;
+        let ph2 = rng.uniform() * TAU;
+        let curve = move |t: f64| -> f64 {
+            5.0 * (TAU / p_slow * t + ph1).sin()
+                + 1.6 * (2.0 * TAU / p_slow * t + ph2).cos()
+                + 0.6 * (TAU / p_fast * t + 0.3).sin()
+        };
+
+        // Einlernen bei Dec 0° (cos = 1) über 1.5 Schneckenperioden, 2-s-Frames, mit Seeing
+        let mut ppec = AdaptivePpec::new(p_fast, p_slow);
+        ppec.set_declination_deg(Some(0.0));
+        let init: Vec<(f64, f64)> = (0..360)
+            .map(|i| {
+                let t = i as f64 * 2.0;
+                (t, curve(t) + seeing_as * rng.gauss())
+            })
+            .collect();
+        ppec.seed_from_unguided(&init, true, true);
+        if !ppec.has_mount_signature() {
+            return (false, f64::NAN, f64::NAN);
+        }
+
+        // Schwenk: neue Deklination, Schneckenphase springt zufällig
+        let shift = rng.uniform() * p_slow;
+        let slew_end = 800.0;
+        ppec.set_declination_deg(Some(cos_new.clamp(-1.0, 1.0).acos().to_degrees()));
+        ppec.notify_slew_finished(slew_end);
+        let truth = |t: f64| cos_new * curve(t + shift);
+        let y0 = truth(slew_end);
+        let mut t_lock = None;
+        for i in 0..40 {
+            let t = slew_end + i as f64 * 2.0;
+            let y = truth(t) - y0 + drift_as_s * (t - slew_end) + seeing_as * rng.gauss();
+            if ppec.feed_relock_sample(t, y) {
+                t_lock = Some(t);
+                break;
+            }
+        }
+        let st = ppec.relock_status();
+        let Some(t_lock) = t_lock else {
+            return (false, f64::NAN, f64::NAN);
+        };
+        if st.phase != RelockPhase::Locked {
+            // Sauberer Abbruch ohne Lock = kein Schaden (PPEC lernt live neu)
+            return (false, f64::NAN, 0.0);
+        }
+        let d = (st.best_shift_s - shift).rem_euclid(p_slow);
+        let phase_err = d.min(p_slow - d);
+
+        // Vergleich der vorhergesagten PE-Kurve (DC-frei) mit der Wahrheit
+        let ts: Vec<f64> = (0..240).map(|k| t_lock + k as f64).collect();
+        let m: Vec<f64> = ts.iter().map(|&t| ppec.eval_periodic(t)).collect();
+        let g: Vec<f64> = ts.iter().map(|&t| truth(t)).collect();
+        let mm = m.iter().sum::<f64>() / m.len() as f64;
+        let gm = g.iter().sum::<f64>() / g.len() as f64;
+        let err = m
+            .iter()
+            .zip(&g)
+            .map(|(a, b)| ((a - mm) - (b - gm)).powi(2))
+            .sum::<f64>();
+        let base = g.iter().map(|b| (b - gm).powi(2)).sum::<f64>();
+        (true, phase_err, (err / base.max(1e-9)).sqrt())
+    }
+
+    /// Statistik über viele zufällige Schwenks mit Seeing, RA-Drift und Deklinationswechsel.
+    /// `cargo test --lib relock_monte_carlo -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn relock_monte_carlo_report() {
+        for &(cos_new, drift, seeing) in &[
+            (1.0, 0.0, 0.35),
+            (0.6, 0.0, 0.35),
+            (1.0, 0.02, 0.35),
+            (0.6, 0.02, 0.6),
+        ] {
+            let (mut locked, mut good, mut harmful) = (0, 0, 0);
+            let mut ratios = Vec::new();
+            let runs = 200;
+            for seed in 0..runs {
+                let (l, pe, ratio) = simulate_noisy_relock(seed * 7919 + 13, cos_new, drift, seeing);
+                if l {
+                    locked += 1;
+                    if pe < 20.0 {
+                        good += 1;
+                    }
+                }
+                if ratio.is_finite() {
+                    if ratio > 1.0 {
+                        harmful += 1;
+                    }
+                    ratios.push(ratio);
+                }
+            }
+            ratios.sort_by(|a, b| a.total_cmp(b));
+            let med = ratios.get(ratios.len() / 2).copied().unwrap_or(f64::NAN);
+            let p90 = ratios.get(ratios.len() * 9 / 10).copied().unwrap_or(f64::NAN);
+            println!(
+                "cos={cos_new:.1} drift={drift:.2}\"/s seeing={seeing:.2}\": locked {locked}/{runs}, phase<20s {good}, \
+                 schädlich(>100%) {harmful}, Restfehler median {:.0}% p90 {:.0}%",
+                med * 100.0,
+                p90 * 100.0
+            );
+        }
+    }
+
+    /// Regressionsschutz: Mit realistischem Seeing und Drift darf ein Lock die PE höchstens selten
+    /// verschlimmern (falsche Phase => PPEC drückt dauerhaft gegen die Montierung).
+    #[test]
+    fn noisy_relock_rarely_locks_onto_wrong_phase() {
+        let runs = 60;
+        let mut harmful = 0;
+        for seed in 0..runs {
+            let (_, _, ratio) = simulate_noisy_relock(seed * 104729 + 7, 0.7, 0.01, 0.35);
+            if ratio.is_finite() && ratio > 1.0 {
+                harmful += 1;
+            }
+        }
+        assert!(
+            harmful * 10 <= runs,
+            "{harmful}/{runs} Re-Locks verschlimmern die PE (falsche Phase)"
+        );
+    }
+
+    #[test]
+    fn stale_background_result_from_before_slew_is_discarded() {
+        let mut ppec = AdaptivePpec::new(12.2, 480.0);
+        let curve = |t: f64| 5.0 * (TAU / 480.0 * t).sin() + 0.6 * (TAU / 12.2 * t).sin();
+        let init: Vec<(f64, f64)> = (0..720).map(|s| (s as f64, curve(s as f64))).collect();
+        ppec.seed_from_unguided(&init, true, true);
+
+        // Analyse "läuft" noch, als der Schwenk endet: Ergebnis landet erst danach im Slot
+        let pts = ppec.snapshot_bucket_points();
+        let stale = run_background_analysis(&pts, 12.2, 480.0).expect("Analyse");
+        let epoch_at_spawn = ppec.bg_epoch;
+        ppec.notify_slew_finished(760.0);
+        *ppec.bg_result.lock().unwrap() = Some((epoch_at_spawn, stale));
+
+        assert!(ppec.poll_refinement().is_none(), "veraltetes Vor-Schwenk-Modell darf nicht übernommen werden");
+        assert!(ppec.is_relocking());
+    }
+
+    #[test]
+    fn sidereal_relock_keeps_open_loop_curve_continuous() {
+        let mut ppec = AdaptivePpec::new(12.2, 480.0);
+        let curve = |t: f64| 5.0 * (TAU / 480.0 * t).sin() + 0.6 * (TAU / 12.2 * t).sin();
+        let init: Vec<(f64, f64)> = (0..720).map(|s| (s as f64, curve(s as f64))).collect();
+        ppec.seed_from_unguided(&init, true, true);
+        ppec.notify_slew_finished(760.0);
+
+        // Sidereal-Modus: Montierung läuft frei, Stern wandert auf +3" weg
+        let mut t = 760.0;
+        let mut last_y = 0.0;
+        while !ppec.feed_relock_sample(t, last_y) {
+            t += 1.0;
+            last_y = curve(t + 100.0) - curve(860.0) + 3.0;
+        }
+        // Danach normales Guiding: der Anker wird neu genullt (Messung springt auf 0),
+        // die Open-Loop-Kurve im Puffer darf dabei aber NICHT springen.
+        let before = ppec.buckets.back().map(|b| b.1 / b.2 as f64).unwrap();
+        ppec.update_and_predict(t + 1.0, 1.0, 0.0, 0.0);
+        ppec.update_and_predict(t + 2.0, 1.0, 0.05, 0.0);
+        let after = ppec.buckets.back().map(|b| b.1 / b.2 as f64).unwrap();
+        assert!(
+            (after - before).abs() < 0.5,
+            "Open-Loop-Kurve springt nach dem Re-Lock um {:.2}\"",
+            after - before
         );
     }
 

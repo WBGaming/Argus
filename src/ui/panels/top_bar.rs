@@ -1,0 +1,172 @@
+//! Kopfzeile: animiertes Auge, Tab-Leiste, Status, Cloud-Hub-Button, Sprachwahl.
+
+use crate::cloud::spawn_fetch_manifest;
+use crate::ui::{ActiveTab, ArgusApp};
+use crate::ui::i18n::{UiLanguage, set_language, t};
+use crate::ui::star_tracking::CometPhase;
+use eframe::egui;
+
+impl ArgusApp {
+    pub(in crate::ui) fn show_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cloud_busy: bool) {
+        ui.horizontal(|ui| {
+            let eye_resp = self.eye.paint_header_eye(ui, 42.0);
+            if eye_resp.clicked() && self.last_error.is_some() {
+                self.last_error = None;
+            }
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("ARGUS")
+                    .size(22.0)
+                    .strong()
+                    .color(egui::Color32::from_rgb(232, 242, 250)),
+            );
+            ui.separator();
+            ui.selectable_value(
+                &mut self.active_tab,
+                ActiveTab::LiveViewport,
+                t("Live Viewport", "Live-Ansicht"),
+            );
+            ui.selectable_value(&mut self.active_tab, ActiveTab::Hardware, "Hardware");
+            ui.selectable_value(
+                &mut self.active_tab,
+                ActiveTab::AiEngine,
+                t("AI & Engine", "KI & Engine"),
+            );
+            ui.selectable_value(
+                &mut self.active_tab,
+                ActiveTab::Wizard,
+                t("Wizard", "Assistent"),
+            );
+            ui.selectable_value(
+                &mut self.active_tab,
+                ActiveTab::Benchmark,
+                t("CPU Benchmark", "CPU-Benchmark"),
+            );
+            ui.selectable_value(
+                &mut self.active_tab,
+                ActiveTab::PulseLog,
+                format!("📜 {} ({})", t("Pulse Log", "Pulse-Log"), self.pulse_log.len()),
+            );
+            ui.separator();
+            let cloud_btn_label = if !self.model_mgr.is_loaded() {
+                t("☁ Download Models!", "☁ Modelle laden!")
+            } else if cloud_busy {
+                t("☁ Loading...", "☁ Lädt...")
+            } else {
+                "☁ Cloud"
+            };
+            let cloud_btn = if !self.model_mgr.is_loaded() {
+                egui::Button::new(
+                    egui::RichText::new(cloud_btn_label)
+                        .strong()
+                        .color(egui::Color32::from_rgb(16, 22, 32)),
+                )
+                .fill(egui::Color32::from_rgb(235, 203, 139))
+            } else {
+                egui::Button::new(cloud_btn_label)
+            };
+            if ui
+                .add(cloud_btn)
+                .on_hover_text(t(
+                    "Argus Cloud: Download AI models from CDN & optional training telemetry",
+                    "Argus Cloud: KI-Modelle vom CDN laden & optionale Trainings-Telemetrie",
+                ))
+                .clicked()
+            {
+                self.show_cloud_window = !self.show_cloud_window;
+                if self.show_cloud_window {
+                    let has_manifest = self
+                        .cloud_hub
+                        .lock()
+                        .map(|st| st.manifest.is_some())
+                        .unwrap_or(false);
+                    if !has_manifest {
+                        spawn_fetch_manifest(
+                            self.cfg.cloud.model_cdn_url.clone(),
+                            self.cloud_hub.clone(),
+                        );
+                    }
+                }
+            }
+            ui.separator();
+            ui.label(&self.status_line);
+
+            if self.mount_state.connected {
+                ui.separator();
+                ui.colored_label(
+                    if self.mount_state.slewing {
+                        egui::Color32::from_rgb(235, 203, 139)
+                    } else {
+                        egui::Color32::from_rgb(136, 192, 208)
+                    },
+                    format!(
+                        "RA {:.2}h | Dec {:+.1}° | Pier {}",
+                        self.mount_state.ra_hours,
+                        self.mount_state.dec_deg,
+                        if self.mount_state.side_of_pier == 0 {
+                            t("E", "O")
+                        } else {
+                            "W"
+                        }
+                    ),
+                );
+            }
+
+            let nina_cnt = self.nina_bridge.client_count();
+            if nina_cnt > 0 {
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::from_rgb(163, 190, 140),
+                    format!("N.I.N.A. ({nina_cnt})"),
+                );
+            }
+            if self.viewport.debug_ai_overlay {
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::from_rgb(215, 150, 245),
+                    t("🧠 AI X-Ray", "🧠 KI-X-Ray"),
+                );
+            }
+            if let Some(ref ct) = self.comet_tracker {
+                ui.separator();
+                let col = if ct.phase == CometPhase::VectorLocked {
+                    egui::Color32::from_rgb(100, 235, 185)
+                } else {
+                    egui::Color32::from_rgb(255, 185, 95)
+                };
+                ui.colored_label(
+                    col,
+                    format!(
+                        "☄ {} ({:+.1}, {:+.1}\"/m)",
+                        if ct.phase == CometPhase::VectorLocked {
+                            t("Vector Lock", "Vektor-Lock")
+                        } else {
+                            t("Measuring...", "Messe...")
+                        },
+                        ct.ra_as_min,
+                        ct.dec_as_min
+                    ),
+                );
+            }
+
+            // Sprach-Dropdown ganz rechts in der Kopfzeile (EN Standard / DE umschaltbar)
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let prev_lang = self.cfg.language;
+                egui::ComboBox::from_id_salt("ui_lang_combo")
+                    .width(64.0)
+                    .selected_text(format!("🌐 {}", self.cfg.language.code()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.language, UiLanguage::En, "🇬🇧 English");
+                        ui.selectable_value(&mut self.cfg.language, UiLanguage::De, "🇩🇪 Deutsch");
+                    });
+                if self.cfg.language != prev_lang {
+                    set_language(self.cfg.language);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                        self.cfg.language.window_title().to_string(),
+                    ));
+                    self.save_config();
+                }
+            });
+        });
+    }
+}

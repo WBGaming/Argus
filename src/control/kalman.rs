@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+/// Kürzester Guide-Puls (ms), der tatsächlich an die Montierung geht. Kürzere Pulse werden
+/// verworfen; Regler, Blind-Coasting und Pulsausgabe müssen dieselbe Grenze verwenden, sonst
+/// rechnet der Kalman-Filter mit Korrekturen, die nie gesendet wurden.
+pub const MIN_PULSE_MS: u32 = 15;
+
 /// DEC-Nachführmodus (optional Ein-Richtungs-Guiding gegen extremes DEC-Getriebespiel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DecGuideMode {
@@ -246,6 +251,13 @@ impl GuideController {
         }
     }
 
+    /// Meldet dem RA-Kalman die Himmelsverschiebung, die der tatsächlich gesendete Regler-Anteil
+    /// des Pulses bewirkt (nach PPEC-Addition, cos(Dec)-Skalierung, Rundung und Mindestpuls).
+    /// Überschreibt den in `step` vorläufig vermerkten Wert.
+    pub fn commit_applied_ra(&mut self, sky_shift_arcsec: f64) {
+        self.kalman_ra.record_control(sky_shift_arcsec);
+    }
+
     /// Sanfter Wiedereinstieg nach Wolken-Überbrückung: Position neu fangen, gelernte Polardrift behalten.
     pub fn recover_from_cloud(&mut self) {
         self.kalman_ra.recover_from_cloud();
@@ -282,7 +294,7 @@ impl GuideController {
         let mut out = PulseCommand::default();
 
         let ra_ms = ((cmd_ra.abs() / rate) * 1000.0).round() as u32;
-        if ra_ms >= 12 {
+        if ra_ms >= MIN_PULSE_MS {
             let pos_dir = if self.params.invert_ra {
                 cmd_ra < 0.0
             } else {
@@ -298,7 +310,7 @@ impl GuideController {
         }
 
         let dec_ms = ((cmd_dec.abs() / rate) * 1000.0).round() as u32;
-        if dec_ms >= 12 {
+        if dec_ms >= MIN_PULSE_MS {
             let pos_dir = if self.params.invert_dec {
                 cmd_dec < 0.0
             } else {
@@ -388,9 +400,9 @@ impl GuideController {
 
         let mut out = PulseCommand::default();
 
-        // RA-Puls (> 10 ms Mindestpuls, damit Relais/Motoren sauber reagieren)
+        // RA-Puls (Mindestpuls, damit Relais/Motoren sauber reagieren)
         let ra_ms = ((cmd_ra_arcsec.abs() / rate) * 1000.0).round() as u32;
-        if ra_ms >= 10 {
+        if ra_ms >= MIN_PULSE_MS {
             let applied = cmd_ra_arcsec.signum() * (ra_ms as f64 / 1000.0) * rate;
             self.kalman_ra.record_control(applied);
 
@@ -412,7 +424,7 @@ impl GuideController {
         // DEC-Puls inkl. Richtungsmodus, Resist-Switch & Slack-Tracking-Backlash-Kompensation
         self.last_backlash_kick_ms = 0;
         let dec_ms = ((cmd_dec_arcsec.abs() / rate) * 1000.0).round() as u32;
-        if dec_ms >= 10 {
+        if dec_ms >= MIN_PULSE_MS {
             let pos_dir = if self.params.invert_dec {
                 cmd_dec_arcsec < 0.0
             } else {
