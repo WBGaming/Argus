@@ -47,6 +47,13 @@ const FAQ: &[FaqSection] = &[
                     "Ja, über den Button „Willkommens-Tour neu starten“ oben in diesem Hilfe-Tab.",
                 ),
             },
+            Faq {
+                q: ("How do I update Argus?", "Wie aktualisiere ich Argus?"),
+                a: (
+                    "Open the Cloud window and click 'Check for updates'. On Windows Argus can download and install a new version itself: every update is signed, and Argus checks the signature, version and SHA-256 before it replaces anything. Only argus.exe is replaced, your settings, models, darks, logs and training data stay. Argus never checks or installs on its own unless you enable the startup check, and it never installs without your click. On Linux use 'sudo apt upgrade argus', on macOS download the new .dmg.",
+                    "Cloud-Fenster öffnen und „Nach Updates suchen“ klicken. Unter Windows kann Argus eine neue Version selbst laden und installieren: Jedes Update ist signiert, und Argus prüft Signatur, Version und SHA-256, bevor etwas ersetzt wird. Ersetzt wird nur argus.exe, Einstellungen, Modelle, Darks, Logs und Trainingsdaten bleiben. Argus sucht nur von selbst, wenn du die Prüfung beim Start einschaltest, und installiert nie ohne deinen Klick. Unter Linux „sudo apt upgrade argus“, unter macOS die neue .dmg laden.",
+                ),
+            },
         ],
     },
     FaqSection {

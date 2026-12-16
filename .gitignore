@@ -1,5 +1,6 @@
 # Build outputs
 /target/
+/tools/*/target/
 **/*.rs.bk
 *.pdb
 

@@ -7,6 +7,7 @@ mod control;
 mod hardware;
 mod orchestrator;
 mod ui;
+mod updater;
 mod vision;
 
 use eframe::egui;
@@ -110,6 +111,8 @@ fn init_data_dir() {
 
 fn main() -> anyhow::Result<()> {
     init_data_dir();
+    // Nach einem Update: auf das Ende der alten Instanz warten und Reste aufräumen
+    updater::on_startup();
 
     let first_run = !std::path::Path::new("config.toml").exists();
     let mut cfg = config::AppConfig::load_or_default("config.toml")?;

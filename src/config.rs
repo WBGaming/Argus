@@ -47,6 +47,13 @@ pub struct CloudConfig {
     /// `auto_check_models` (Standard an, ohne UI) wird bewusst ignoriert.
     #[serde(default)]
     pub auto_check_updates: bool,
+    /// Beim Start nach einer neuen Argus-Version suchen (Opt-In, Standard: AUS). Installiert
+    /// wird nie automatisch, nur nach Klick.
+    #[serde(default)]
+    pub auto_check_app_update: bool,
+    /// Vom Offline-Recovery-Schlüssel gesperrte Update-Schlüssel (öffentliche Schlüssel, hex)
+    #[serde(default)]
+    pub revoked_update_keys: Vec<String>,
     /// Datensammel-Modus: maximale Sterne pro Frame (je 2 KiB Patch)
     #[serde(default = "default_training_max_stars")]
     pub training_max_stars: usize,
@@ -70,6 +77,8 @@ impl Default for CloudConfig {
             training_upload_url: default_upload_url(),
             training_opt_in: false,
             auto_check_updates: false,
+            auto_check_app_update: false,
+            revoked_update_keys: Vec::new(),
             training_max_stars: default_training_max_stars(),
             training_disk_cap_gb: default_training_disk_cap_gb(),
         }

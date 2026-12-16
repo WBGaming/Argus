@@ -29,6 +29,12 @@ impl ArgusApp {
             .vscroll(true)
             .default_width(640.0)
             .show(ctx, |ui| {
+                // --- Sektion 0: Argus-Update (signiert, nur auf Klick) ---
+                self.show_app_update_section(ui);
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
                 // --- Sektion 1: KI-Modell-CDN ---
                 ui.horizontal(|ui| {
                     ui.heading(t(

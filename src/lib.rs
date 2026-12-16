@@ -5,4 +5,5 @@ pub mod control;
 pub mod hardware;
 pub mod orchestrator;
 pub mod ui;
+pub mod updater;
 pub mod vision;

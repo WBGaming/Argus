@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.9.4-beta)"
+        description: "Release tag (e.g. v0.9.5-beta)"
         required: true
-        default: "v0.9.4-beta"
+        default: "v0.9.5-beta"
 
 permissions:
   contents: write
@@ -219,12 +219,66 @@ jobs:
           name: macos-arm64
           path: dist_macos/*.dmg
 
+  # Signiert das Update-Manifest der Windows-ZIP (Ed25519) für den In-App-Updater.
+  # Eigener, kleiner Job: Das Werkzeug wird OHNE Secret gebaut, nur der Signierschritt sieht den
+  # privaten Schlüssel. Fehlt das Secret, erscheint das Release ohne Manifest (In-App-Installation
+  # für dieses Release dann gesperrt, alles andere unverändert).
+  sign-windows-update:
+    name: Sign Windows update manifest
+    needs: [build-windows]
+    runs-on: ubuntu-24.04
+    environment: argus-release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build signer (no secrets in this step)
+        run: cargo build --release --locked --manifest-path tools/argus_sign/Cargo.toml
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: win
+
+      - name: Create update manifest
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          VER="${VER%%-*}"
+          ZIP=$(ls win/argus-*-windows-x64.zip)
+          mkdir -p update
+          tools/argus_sign/target/release/argus_sign manifest --version "$VER" --tag "$TAG" \
+            --platform windows-x64 --file "$ZIP" --out update/argus-update-windows-x64.json
+          cat update/argus-update-windows-x64.json
+
+      - name: Sign manifest (only this step sees the private key)
+        env:
+          ARGUS_UPDATE_SIGNING_KEY: ${{ secrets.ARGUS_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$ARGUS_UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::ARGUS_UPDATE_SIGNING_KEY is not set: release ships without a signed update manifest."
+            rm -f update/argus-update-windows-x64.json
+            exit 0
+          fi
+          tools/argus_sign/target/release/argus_sign sign \
+            --in update/argus-update-windows-x64.json --out update/argus-update-windows-x64.json.sig
+          # Muss zum eingebauten Primary-Schlüssel passen, sonst lehnt jeder Client das Update ab
+          PUB=$(grep -oP 'KeyRole::Primary, "\K[0-9a-f]{64}' src/updater/trusted_keys.rs)
+          tools/argus_sign/target/release/argus_sign verify --pub "$PUB" \
+            --in update/argus-update-windows-x64.json --sig update/argus-update-windows-x64.json.sig
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-windows-x64
+          path: update/*
+          if-no-files-found: ignore
+
   publish:
     name: Publish GitHub Release & Update APT Repo
-    needs: [build-windows, build-linux-amd64, build-linux-arm64, build-macos-arm64]
+    needs: [build-windows, sign-windows-update, build-linux-amd64, build-linux-arm64, build-macos-arm64]
     # Ein ausgefallener macOS-Build darf Windows und Linux nicht blockieren: veröffentlichen,
-    # sobald Windows und beide Linux-Builds erfolgreich sind (die .dmg fehlt dann nur).
-    if: ${{ always() && needs.build-windows.result == 'success' && needs.build-linux-amd64.result == 'success' && needs.build-linux-arm64.result == 'success' }}
+    # sobald Windows (inkl. Update-Signatur) und beide Linux-Builds erfolgreich sind.
+    if: ${{ always() && needs.build-windows.result == 'success' && needs.sign-windows-update.result == 'success' && needs.build-linux-amd64.result == 'success' && needs.build-linux-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

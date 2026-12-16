@@ -1,0 +1,17 @@
+[package]
+name = "argus_sign"
+version = "1.0.0"
+edition = "2024"
+description = "Ed25519 key generation and signing of Argus update manifests (release tooling, not shipped)"
+publish = false
+
+# Eigenständiges Werkzeug: bewusst minimale Abhängigkeiten, damit beim Signieren in der CI
+# möglichst wenig fremder Code den privaten Schlüssel zu sehen bekommt.
+[dependencies]
+ed25519-dalek = "2"
+getrandom = "0.2"
+serde_json = "1"
+sha2 = "0.10"
+
+# Nicht Teil des Argus-Workspaces
+[workspace]

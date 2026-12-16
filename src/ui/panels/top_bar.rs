@@ -92,6 +92,23 @@ impl ArgusApp {
                 // Nur Fenster öffnen: die Verbindung zum CDN startet erst mit „Jetzt prüfen“
                 self.show_cloud_window = !self.show_cloud_window;
             }
+            if let Some(ver) = self.app_update_badge() {
+                // Neue Argus-Version gefunden (oder bereits installiert): Klick öffnet den Update-Bereich
+                if ui
+                    .add(egui::Button::new(
+                        egui::RichText::new(format!("⬆ v{ver}"))
+                            .strong()
+                            .color(egui::Color32::from_rgb(235, 203, 139)),
+                    ))
+                    .on_hover_text(t(
+                        "A new Argus version is available (click for details)",
+                        "Eine neue Argus-Version ist verfügbar (Klick für Details)",
+                    ))
+                    .clicked()
+                {
+                    self.show_cloud_window = true;
+                }
+            }
             if let Some(rec) = self.dataset_recorder.as_ref() {
                 // Blinkender Aufnahme-Punkt, Klick öffnet den Datensammel-Bereich im Cloud-Fenster
                 let blink = (ctx.input(|i| i.time) * 2.0).sin() > -0.3;

@@ -36,6 +36,7 @@ use crate::ui::i18n::{is_de, t};
 use crate::ui::viewport::LiveViewport;
 use crate::ui::windows::{TourAnchor, WelcomeTour};
 use crate::ui::wizard::{CalibMatrix, CalibrationWizard};
+use crate::updater::{UpdateState, spawn_check as spawn_update_check};
 use crate::vision::detector::DetectedStar;
 use crate::vision::model_manager::ModelManager;
 use crate::vision::v3_finetune::V3FinetuneWorker;
@@ -180,6 +181,8 @@ pub struct ArgusApp {
     auto_exp_snr_hist: VecDeque<(usize, f32)>,
     /// Argus Cloud Hub (CDN-Modell-Downloader + Opt-In Trainingsdaten-Sammler)
     cloud_hub: Arc<Mutex<CloudHubState>>,
+    /// Argus-Updater (Prüfen / signiertes Update installieren)
+    app_update: Arc<Mutex<UpdateState>>,
     show_cloud_window: bool,
     training_collector: TrainingCollector,
     /// Willkommens-Tour beim ersten Start (über den Hilfe-Tab jederzeit neu startbar)
@@ -278,6 +281,11 @@ impl ArgusApp {
         let no_models_locally = !model_mgr.is_loaded();
         if cfg.cloud.auto_check_updates {
             spawn_fetch_manifest(cfg.cloud.model_cdn_url.clone(), cloud_hub.clone());
+        }
+        // Argus-Update: ebenfalls nur per Opt-In beim Start prüfen, installiert wird nie automatisch
+        let app_update = Arc::new(Mutex::new(UpdateState::default()));
+        if cfg.cloud.auto_check_app_update {
+            spawn_update_check(app_update.clone(), cfg.cloud.revoked_update_keys.clone());
         }
         // Bei der Erstinstallation übernimmt die Willkommens-Tour den Hinweis auf den Cloud-Button
         let show_cloud_window = no_models_locally && cfg.welcome_done;
@@ -384,6 +392,7 @@ impl ArgusApp {
             last_auto_exp_adjust: Instant::now(),
             auto_exp_snr_hist: VecDeque::with_capacity(8),
             cloud_hub,
+            app_update,
             show_cloud_window,
             training_collector: TrainingCollector::default(),
             welcome,
@@ -402,10 +411,17 @@ impl ArgusApp {
 
     /// Läuft gerade ein Manifest-Abruf, Modell-Download oder Trainingsdaten-Upload?
     fn cloud_busy(&self) -> bool {
-        self.cloud_hub
+        let cloud = self
+            .cloud_hub
             .lock()
             .map(|st| st.is_fetching_manifest || st.is_downloading || st.is_uploading_training)
-            .unwrap_or(false)
+            .unwrap_or(false);
+        let update = self
+            .app_update
+            .lock()
+            .map(|st| st.checking || st.installing)
+            .unwrap_or(false);
+        cloud || update
     }
 
 }
@@ -424,6 +440,7 @@ impl eframe::App for ArgusApp {
         self.poll_v3_finetune();
         self.check_hardware_watchdogs();
         self.poll_cloud_hub();
+        self.poll_app_update();
 
         // Argus-Auge inkl. Taskleisten-Icon: auch minimiert die einzige Statusanzeige
         if let Some(ref ct) = self.comet_tracker {
