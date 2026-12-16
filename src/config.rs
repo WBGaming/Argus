@@ -17,9 +17,9 @@ pub struct AppConfig {
     pub guiding: GuidingConfig,
     #[serde(default)]
     pub cloud: CloudConfig,
-    /// Willkommens-Tour abgeschlossen. Bestehende Konfigurationen ohne den Schlüssel gelten als
-    /// erledigt (`true`), nur eine frische Installation (`AppConfig::default`) startet die Tour.
-    #[serde(default = "default_true")]
+    /// Willkommens-Tour abgeschlossen. Fehlt der Schlüssel (Konfiguration einer älteren Version),
+    /// startet die Tour einmal, genau wie bei einer frischen Installation.
+    #[serde(default)]
     pub welcome_done: bool,
 }
 

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.9.3-beta)"
+        description: "Release tag (e.g. v0.9.4-beta)"
         required: true
-        default: "v0.9.3-beta"
+        default: "v0.9.4-beta"
 
 permissions:
   contents: write
@@ -141,7 +141,8 @@ jobs:
 
   build-macos-arm64:
     name: macOS Apple Silicon (.dmg)
-    runs-on: macos-14
+    # macos-14 wurde von GitHub abgeschaltet ("configuration not supported"); macos-15 = Apple Silicon
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -221,6 +222,9 @@ jobs:
   publish:
     name: Publish GitHub Release & Update APT Repo
     needs: [build-windows, build-linux-amd64, build-linux-arm64, build-macos-arm64]
+    # Ein ausgefallener macOS-Build darf Windows und Linux nicht blockieren: veröffentlichen,
+    # sobald Windows und beide Linux-Builds erfolgreich sind (die .dmg fehlt dann nur).
+    if: ${{ always() && needs.build-windows.result == 'success' && needs.build-linux-amd64.result == 'success' && needs.build-linux-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
