@@ -196,6 +196,8 @@ pub struct ArgusApp {
     training_delete_armed: bool,
     /// Letzte Guiding-Messung (für die Frame-Annotation im Datensammel-Modus)
     last_guide_meas: Option<GuideMeasurement>,
+    /// Bereits ins Session-Log geschriebene Zahl verworfener Kamera-Bilder
+    cam_frames_dropped_logged: u64,
 }
 
 impl ArgusApp {
@@ -243,18 +245,12 @@ impl ArgusApp {
         }
 
         let mut orchestrator = StarOrchestrator::new();
-        let _ = orchestrator.hive.reload(model_mgr.env());
+        let _ = orchestrator
+            .hive
+            .reload_variant(model_mgr.env(), &cfg.model.hive_variant);
 
         let mut corrector = NeuralCorrector::new();
-        if corrector
-            .load(model_mgr.env(), "models/corrector_v3.onnx")
-            .is_err()
-            && corrector
-                .load(model_mgr.env(), "models/corrector_v2.onnx")
-                .is_err()
-        {
-            let _ = corrector.load(model_mgr.env(), "models/corrector_v1.onnx");
-        }
+        let _ = corrector.load_variant(model_mgr.env(), &cfg.model.corrector_variant);
 
         let mut controller = GuideController::new();
         controller.params.dec_backlash_ms = cfg.guiding.dec_backlash_ms;
@@ -400,23 +396,36 @@ impl ArgusApp {
             training_pending_at: Instant::now(),
             training_delete_armed: false,
             last_guide_meas: None,
+            cam_frames_dropped_logged: 0,
         }
+    }
+
+    /// Läuft gerade ein Manifest-Abruf, Modell-Download oder Trainingsdaten-Upload?
+    fn cloud_busy(&self) -> bool {
+        self.cloud_hub
+            .lock()
+            .map(|st| st.is_fetching_manifest || st.is_downloading || st.is_uploading_training)
+            .unwrap_or(false)
     }
 
 }
 
 impl eframe::App for ArgusApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Hardware-, Guiding- und Hintergrund-Logik. eframe ruft das vor jedem `ui()` auf und
+    /// zusätzlich, wenn das Fenster minimiert ist (dann läuft `ui()` gar nicht). Deshalb steht
+    /// hier alles, was ohne sichtbares Fenster weiterlaufen muss: Bilder abholen, guiden,
+    /// N.I.N.A.-Befehle beantworten, Datensammlung.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.poll_discovery_events();
         self.poll_mount_events();
         self.poll_rotator_events();
-        self.poll_nina_commands(&ctx);
-        self.poll_camera_events(&ctx);
+        self.poll_nina_commands(ctx);
+        self.poll_camera_events(ctx);
         self.poll_v3_finetune();
         self.check_hardware_watchdogs();
         self.poll_cloud_hub();
 
+        // Argus-Auge inkl. Taskleisten-Icon: auch minimiert die einzige Statusanzeige
         if let Some(ref ct) = self.comet_tracker {
             self.eye
                 .set_comet_velocity(ct.vx_px_s as f32, ct.vy_px_s as f32);
@@ -424,7 +433,23 @@ impl eframe::App for ArgusApp {
         let eye_mode = self.current_eye_mode();
         // Während der Willkommens-Tour blickt das Auge auf das gerade erklärte Element
         self.eye.set_gaze_override(self.welcome.eye_gaze());
-        self.eye.update(&ctx, frame, eye_mode);
+        self.eye.update(ctx, frame, eye_mode);
+
+        // Weiter takten, solange Hardware oder Hintergrundarbeit aktiv ist. Bei minimiertem
+        // Fenster drosselt eframe auf etwa 10 Aufrufe pro Sekunde, das reicht fürs Guiding.
+        if self.cam_info.is_some()
+            || self.mount_state.connected
+            || self.nina_bridge.client_count() > 0
+            || self.v3_finetune.is_running()
+            || self.discovery_scanning
+            || self.cloud_busy()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
 
         if self.wizard.apply_requested {
             self.wizard.apply_requested = false;
@@ -441,20 +466,7 @@ impl eframe::App for ArgusApp {
             self.active_tab = ActiveTab::LiveViewport;
         }
 
-        let cloud_busy = self
-            .cloud_hub
-            .lock()
-            .map(|st| st.is_fetching_manifest || st.is_downloading || st.is_uploading_training)
-            .unwrap_or(false);
-        if self.cam_info.is_some()
-            || self.mount_state.connected
-            || self.nina_bridge.client_count() > 0
-            || self.v3_finetune.is_running()
-            || self.discovery_scanning
-            || cloud_busy
-        {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        }
+        let cloud_busy = self.cloud_busy();
 
         egui::Panel::top("top_bar").show(ui, |ui| {
             self.show_top_bar(ui, &ctx, cloud_busy);

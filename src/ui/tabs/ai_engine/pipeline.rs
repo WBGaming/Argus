@@ -1,7 +1,7 @@
 //! AI-Engine-Tab, Gruppe "Stage-1 CNN, Stage-2 Schwarm-Fusion & Stage-3 Korrektor" inkl. CPU-Parallelisierung.
 
-use crate::control::corrector::TemporalMode;
-use crate::orchestrator::hive::FusionMode;
+use crate::control::corrector::{CORRECTOR_VARIANTS, TemporalMode, installed_corrector_variants};
+use crate::orchestrator::hive::{FusionMode, HIVE_VARIANTS, installed_hive_variants};
 use crate::ui::ArgusApp;
 use crate::ui::i18n::{is_de, t};
 use crate::ui::ops::has_newer_successor;
@@ -148,24 +148,17 @@ impl ArgusApp {
                 ui.selectable_value(
                     &mut self.temporal_mode,
                     TemporalMode::NeuralCorrector,
-                    t("AI Corrector (Stage-3 v2)", "KI-Korrektor (Stufe-3 v2)"),
+                    t("AI Corrector (Stage-3)", "KI-Korrektor (Stufe-3)"),
                 );
             });
         });
 
+        self.show_stage23_variant_pickers(ui);
+
         ui.horizontal(|ui| {
             if ui.button(t("Scan Folder", "Ordner scannen")).clicked() {
                 let _ = self.model_mgr.scan_models();
-                let _ = self.orchestrator.hive.reload(self.model_mgr.env());
-                if self
-                    .corrector
-                    .load(self.model_mgr.env(), "models/corrector_v2.onnx")
-                    .is_err()
-                {
-                    let _ = self
-                        .corrector
-                        .load(self.model_mgr.env(), "models/corrector_v1.onnx");
-                }
+                self.reload_stage23_models();
             }
             if ui.button(t("Re-Benchmark", "Neu benchen")).clicked() && self.model_mgr.is_loaded() {
                 if let Err(e) =
@@ -249,4 +242,78 @@ impl ArgusApp {
             )
         });
     }
+
+    /// Auswahl der Stage-2- (Hive) und Stage-3-Generation (Corrector): Auto oder feste Version.
+    fn show_stage23_variant_pickers(&mut self, ui: &mut egui::Ui) {
+        let auto = t("Auto (newest)", "Automatisch (neueste)");
+
+        let hives = installed_hive_variants();
+        let hive_loaded = self
+            .orchestrator
+            .hive
+            .loaded_variant_name()
+            .unwrap_or(t("not loaded", "nicht geladen"));
+        let mut hive_sel = self.cfg.model.hive_variant.clone();
+        let hive_text = variant_label(&hive_sel, HIVE_VARIANTS, auto);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("hive_variant")
+                .selected_text(hive_text)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut hive_sel, String::new(), auto);
+                    for (id, name) in &hives {
+                        ui.selectable_value(&mut hive_sel, id.to_string(), *name);
+                    }
+                });
+            ui.label(format!("{} {hive_loaded}", t("Stage-2 model, active:", "Stufe-2-Modell, aktiv:")));
+        });
+
+        let correctors = installed_corrector_variants();
+        let corr_loaded = self
+            .corrector
+            .loaded_variant_name()
+            .unwrap_or(t("not loaded", "nicht geladen"));
+        let mut corr_sel = self.cfg.model.corrector_variant.clone();
+        let corr_text = variant_label(&corr_sel, CORRECTOR_VARIANTS, auto);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("corrector_variant")
+                .selected_text(corr_text)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut corr_sel, String::new(), auto);
+                    for (id, name) in &correctors {
+                        ui.selectable_value(&mut corr_sel, id.to_string(), *name);
+                    }
+                });
+            ui.label(format!("{} {corr_loaded}", t("Stage-3 model, active:", "Stufe-3-Modell, aktiv:")));
+        });
+
+        if hive_sel != self.cfg.model.hive_variant {
+            self.cfg.model.hive_variant = hive_sel;
+            if let Err(e) = self
+                .orchestrator
+                .hive
+                .reload_variant(self.model_mgr.env(), &self.cfg.model.hive_variant)
+            {
+                self.last_error = Some(format!("Hive: {e}"));
+            }
+            self.save_config();
+        }
+        if corr_sel != self.cfg.model.corrector_variant {
+            self.cfg.model.corrector_variant = corr_sel;
+            if let Err(e) = self
+                .corrector
+                .load_variant(self.model_mgr.env(), &self.cfg.model.corrector_variant)
+            {
+                self.last_error = Some(format!("{}: {e}", t("Corrector", "Korrektor")));
+            }
+            self.save_config();
+        }
+    }
+}
+
+fn variant_label(sel: &str, variants: &[(&str, &'static str)], auto: &'static str) -> &'static str {
+    variants
+        .iter()
+        .find(|(id, _)| *id == sel)
+        .map(|(_, name)| *name)
+        .unwrap_or(auto)
 }

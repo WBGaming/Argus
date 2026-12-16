@@ -28,7 +28,10 @@ impl ArgusApp {
                 ui.selectable_value(
                     &mut self.temporal_mode,
                     TemporalMode::NeuralCorrector,
-                    t("AI Corrector", "KI-Korrektor"),
+                    self.corrector
+                        .loaded_variant_name()
+                        .map(|n| format!("{} ({n})", t("AI Corrector", "KI-Korrektor")))
+                        .unwrap_or_else(|| t("AI Corrector", "KI-Korrektor").to_string()),
                 );
             });
         });
@@ -63,19 +66,12 @@ impl ArgusApp {
 
         if !self.corrector.is_loaded()
             && ui
-                .small_button(t(
-                    "🔄 Load models/corrector_v2.onnx",
-                    "🔄 models/corrector_v2.onnx laden",
-                ))
+                .small_button(t("🔄 Load AI corrector", "🔄 KI-Korrektor laden"))
                 .clicked()
         {
             let res = self
                 .corrector
-                .load(self.model_mgr.env(), "models/corrector_v2.onnx")
-                .or_else(|_| {
-                    self.corrector
-                        .load(self.model_mgr.env(), "models/corrector_v1.onnx")
-                });
+                .load_variant(self.model_mgr.env(), &self.cfg.model.corrector_variant);
             match res {
                 Ok(()) => {
                     self.status_line = t(

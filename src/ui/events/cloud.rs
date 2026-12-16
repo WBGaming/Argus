@@ -42,16 +42,6 @@ impl ArgusApp {
                 self.save_config();
             }
         }
-        let _ = self.orchestrator.hive.reload(self.model_mgr.env());
-        // Bester vorhandener Stage-3-Corrector (V3 vor V2 vor V1)
-        for path in [
-            "models/corrector_v3.onnx",
-            "models/corrector_v2.onnx",
-            "models/corrector_v1.onnx",
-        ] {
-            if self.corrector.load(self.model_mgr.env(), path).is_ok() {
-                break;
-            }
-        }
+        self.reload_stage23_models();
     }
 }

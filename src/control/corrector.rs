@@ -9,6 +9,26 @@ use std::path::Path;
 pub const CORRECTOR_SEQ_LEN: usize = 16;
 pub const CORRECTOR_FEATURES: usize = 12;
 
+/// Bekannte Corrector-Generationen, neueste zuerst: (Modell-ID, Anzeigename).
+pub const CORRECTOR_VARIANTS: &[(&str, &str)] = &[
+    ("corrector_v3", "Corrector V3"),
+    ("corrector_v2", "Corrector V2 (Legacy)"),
+    ("corrector_v1", "Corrector V1 (Legacy)"),
+];
+
+fn variant_path(id: &str) -> std::path::PathBuf {
+    Path::new("models").join(format!("{id}.onnx"))
+}
+
+/// Installierte Corrector-Generationen (`.onnx` oder `.argusm`), neueste zuerst.
+pub fn installed_corrector_variants() -> Vec<(&'static str, &'static str)> {
+    CORRECTOR_VARIANTS
+        .iter()
+        .copied()
+        .filter(|(id, _)| crate::cloud::resolve_model_file(&variant_path(id)).is_some())
+        .collect()
+}
+
 /// Auswahl im Argus-Client zwischen klassischem Kalman-Filter und Stage-3-KI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemporalMode {
@@ -38,6 +58,8 @@ pub struct NeuralCorrector {
     pub max_correction_as: f64,
     pub last_delta_ra: f64,
     pub last_delta_dec: f64,
+    /// Modell-ID der geladenen Generation (z. B. "corrector_v3").
+    pub loaded_id: Option<String>,
 }
 
 impl NeuralCorrector {
@@ -50,7 +72,35 @@ impl NeuralCorrector {
             max_correction_as: 1.2, // Sicherheits-Clamp gegen Aufschaukeln
             last_delta_ra: 0.0,
             last_delta_dec: 0.0,
+            loaded_id: None,
         }
+    }
+
+    /// Lädt eine bestimmte Generation (`variant` = ID aus [`CORRECTOR_VARIANTS`]).
+    /// Leer, nicht installiert oder defekt: automatisch die neueste ladbare.
+    pub fn load_variant(&mut self, env: &Environment, variant: &str) -> Result<()> {
+        if CORRECTOR_VARIANTS.iter().any(|(id, _)| *id == variant)
+            && self.load(env, variant_path(variant)).is_ok()
+        {
+            return Ok(());
+        }
+        let mut last_err = anyhow!("Kein Stage-3-Corrector in models/ gefunden");
+        for (id, _) in CORRECTOR_VARIANTS {
+            match self.load(env, variant_path(id)) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = e,
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Anzeigename der geladenen Generation (z. B. "Corrector V3").
+    pub fn loaded_variant_name(&self) -> Option<&'static str> {
+        let id = self.loaded_id.as_deref()?;
+        CORRECTOR_VARIANTS
+            .iter()
+            .find(|(v, _)| *v == id)
+            .map(|(_, name)| *name)
     }
 
     pub fn load(&mut self, env: &Environment, onnx_path: impl AsRef<Path>) -> Result<()> {
@@ -64,6 +114,10 @@ impl NeuralCorrector {
             .with_context(|| format!("Fehler beim Laden von {}", actual_path.display()))?;
 
         self.session = Some(session);
+        self.loaded_id = actual_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
         self.reset();
         Ok(())
     }

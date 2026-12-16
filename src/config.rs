@@ -191,6 +191,12 @@ pub struct ModelConfig {
     /// dann kein automatisches Anheben auf den Nachfolger beim Start.
     #[serde(default)]
     pub pinned: bool,
+    /// Gewählte Stage-2-Generation (z. B. "argus_hive_v2"); leer = automatisch die neueste.
+    #[serde(default)]
+    pub hive_variant: String,
+    /// Gewählte Stage-3-Generation (z. B. "corrector_v2"); leer = automatisch die neueste.
+    #[serde(default)]
+    pub corrector_variant: String,
 }
 
 fn default_telescope_type() -> String {
@@ -296,6 +302,8 @@ impl Default for AppConfig {
                 worker_instances: default_worker_instances(),
                 stars_per_instance: 0,
                 pinned: false,
+                hive_variant: String::new(),
+                corrector_variant: String::new(),
             },
             optics: OpticsConfig {
                 focal_length_mm: 260.0,

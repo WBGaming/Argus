@@ -10,6 +10,26 @@ pub enum FusionMode {
     Hive,
 }
 
+/// Bekannte Hive-Generationen, neueste zuerst: (Modell-ID, Anzeigename).
+pub const HIVE_VARIANTS: &[(&str, &str)] = &[
+    ("argus_hive_v3", "Hive V3"),
+    ("argus_hive_v2", "Hive V2 (Legacy)"),
+    ("argus_hive", "Hive V1 (Legacy)"),
+];
+
+fn variant_path(id: &str) -> std::path::PathBuf {
+    Path::new("models").join(format!("{id}.onnx"))
+}
+
+/// Installierte Hive-Generationen (`.onnx` oder `.argusm`), neueste zuerst.
+pub fn installed_hive_variants() -> Vec<(&'static str, &'static str)> {
+    HIVE_VARIANTS
+        .iter()
+        .copied()
+        .filter(|(id, _)| crate::cloud::resolve_model_file(&variant_path(id)).is_some())
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct HiveOutput {
     pub dx_px: f32,
@@ -40,27 +60,36 @@ impl HiveEngine {
         self.session.is_some()
     }
 
-    pub fn reload(&mut self, env: &Environment) -> Result<()> {
+    /// Anzeigename der aktuell geladenen Generation (z. B. "Hive V3").
+    pub fn loaded_variant_name(&self) -> Option<&'static str> {
+        self.session.as_ref()?;
+        let stem = Path::new(&self.model_path).file_stem()?.to_str()?;
+        HIVE_VARIANTS
+            .iter()
+            .find(|(id, _)| *id == stem)
+            .map(|(_, name)| *name)
+    }
+
+    /// Lädt eine bestimmte Hive-Generation (`variant` = Modell-ID aus [`HIVE_VARIANTS`]).
+    /// Leer oder nicht installiert: automatisch die neueste vorhandene.
+    pub fn reload_variant(&mut self, env: &Environment, variant: &str) -> Result<()> {
         self.last_error = None;
-        let preferred = if let Some(p) =
-            crate::cloud::resolve_model_file(Path::new("models/argus_hive_v3.onnx"))
-        {
-            p
-        } else if crate::cloud::resolve_model_file(Path::new("models/argus_hive_v2.onnx"))
-            .is_some()
-            && self.model_path == "models/argus_hive.onnx"
-        {
-            Path::new("models/argus_hive_v2.onnx").to_path_buf()
-        } else if let Some(p) = crate::cloud::resolve_model_file(Path::new(&self.model_path)) {
-            p
-        } else if let Some(p) = crate::cloud::resolve_model_file(Path::new("models/argus_hive.onnx"))
-        {
-            p
-        } else {
-            self.session = None;
-            let msg = format!("Datei nicht gefunden: {}", self.model_path);
-            self.last_error = Some(msg.clone());
-            anyhow::bail!(msg);
+        let chosen = HIVE_VARIANTS
+            .iter()
+            .find(|(id, _)| *id == variant)
+            .and_then(|(id, _)| crate::cloud::resolve_model_file(&variant_path(id)));
+        let preferred = match chosen.or_else(|| {
+            HIVE_VARIANTS
+                .iter()
+                .find_map(|(id, _)| crate::cloud::resolve_model_file(&variant_path(id)))
+        }) {
+            Some(p) => p,
+            None => {
+                self.session = None;
+                let msg = "Datei nicht gefunden: models/argus_hive_v3.onnx".to_string();
+                self.last_error = Some(msg.clone());
+                anyhow::bail!(msg);
+            }
         };
 
         let (actual_path, model_bytes) = match crate::cloud::load_model_bytes(&preferred) {
@@ -73,7 +102,11 @@ impl HiveEngine {
         };
         let resolved_path = actual_path.to_string_lossy().to_string();
 
-        let mut fdim = if resolved_path.contains("v2") { 12 } else { 7 };
+        let mut fdim = if resolved_path.contains("_v2") || resolved_path.contains("_v3") {
+            12
+        } else {
+            7
+        };
         let json_path = actual_path.with_extension("json");
         if let Ok(txt) = std::fs::read_to_string(&json_path) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {

@@ -8,6 +8,8 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::net::UdpSocket;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -692,15 +694,47 @@ pub enum CameraEvent {
     Error(String),
 }
 
+/// Höchstzahl gesendeter, aber von der Oberfläche noch nicht abgeholter Bilder. Darüber verwirft
+/// der Worker neue Bilder, statt sie zu puffern: Hängt der UI-Thread (z. B. minimiertes Fenster),
+/// wächst der Speicher sonst um ein volles Rohbild pro Belichtung.
+pub const MAX_QUEUED_FRAMES: usize = 3;
+
 pub struct CameraWorker {
     pub tx: Sender<CameraCmd>,
     pub rx: Receiver<CameraEvent>,
+    queued_frames: Arc<AtomicUsize>,
+    dropped_frames: Arc<AtomicU64>,
 }
 
 impl CameraWorker {
+    /// Muss für jedes empfangene [`CameraEvent::Frame`] genau einmal aufgerufen werden.
+    pub fn frame_received(&self) {
+        let mut cur = self.queued_frames.load(Ordering::Acquire);
+        while cur > 0 {
+            match self.queued_frames.compare_exchange_weak(
+                cur,
+                cur - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Anzahl der seit Programmstart verworfenen Bilder (Oberfläche kam nicht hinterher).
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_frames.load(Ordering::Relaxed)
+    }
+
     pub fn spawn() -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<CameraCmd>();
         let (ev_tx, ev_rx) = mpsc::channel::<CameraEvent>();
+        let queued_frames = Arc::new(AtomicUsize::new(0));
+        let dropped_frames = Arc::new(AtomicU64::new(0));
+        let queued_bg = Arc::clone(&queued_frames);
+        let dropped_bg = Arc::clone(&dropped_frames);
 
         thread::spawn(move || {
             // STA-COM-Initialisierung auf Windows fÃ¼r ASCOM COM Kameras (ZWO, QHY, Simulator, etc.)
@@ -861,7 +895,13 @@ impl CameraWorker {
                         frame_id += 1;
                         match c.capture_frame(frame_id, exposure_s) {
                             Ok(frame) => {
-                                let _ = ev_tx.send(CameraEvent::Frame(frame));
+                                if queued_bg.load(Ordering::Acquire) >= MAX_QUEUED_FRAMES {
+                                    // Oberfläche holt nicht ab: Bild verwerfen statt puffern
+                                    dropped_bg.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    queued_bg.fetch_add(1, Ordering::AcqRel);
+                                    let _ = ev_tx.send(CameraEvent::Frame(frame));
+                                }
                                 // Kurzes Zeitfenster (max. 40 ms), damit ONNX + Kalman ihren
                                 // PulseGuide-Befehl noch VOR der nÃ¤chsten Belichtung absetzen kÃ¶nnen
                                 if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(40)) {
@@ -893,6 +933,8 @@ impl CameraWorker {
         Self {
             tx: cmd_tx,
             rx: ev_rx,
+            queued_frames,
+            dropped_frames,
         }
     }
 }

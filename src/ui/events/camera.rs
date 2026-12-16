@@ -17,7 +17,28 @@ impl ArgusApp {
             self.status_line = msg;
         }
 
-        while let Ok(ev) = self.cam_worker.rx.try_recv() {
+        // Alles Wartende auf einmal abholen. Liegen mehrere Bilder an (UI kam nicht hinterher),
+        // wird nur das neueste ausgewertet: Korrekturen aus veralteten Bildern wären falsch.
+        let events: Vec<CameraEvent> = self.cam_worker.rx.try_iter().collect();
+        let frames_waiting = events
+            .iter()
+            .filter(|e| matches!(e, CameraEvent::Frame(_)))
+            .count();
+        let mut frames_seen = 0usize;
+
+        let dropped = self.cam_worker.dropped_frames();
+        if dropped > self.cam_frames_dropped_logged {
+            append_session_log(
+                "WARN",
+                &format!(
+                    "{} Kamera-Bilder verworfen (Oberfläche kam nicht hinterher), insgesamt {dropped}.",
+                    dropped - self.cam_frames_dropped_logged
+                ),
+            );
+            self.cam_frames_dropped_logged = dropped;
+        }
+
+        for ev in events {
             match ev {
                 CameraEvent::Connected(info) => {
                     if self.cfg.hardware.auto_sync_hardware_optics && info.pixel_size_um > 0.2 {
@@ -142,6 +163,12 @@ impl ArgusApp {
                     self.status_line = t("Camera disconnected", "Kamera getrennt").into();
                 }
                 CameraEvent::Frame(mut frame) => {
+                    self.cam_worker.frame_received();
+                    frames_seen += 1;
+                    // Dark-Scan braucht jedes Bild; sonst veraltete Bilder überspringen
+                    if frames_seen < frames_waiting && !self.dark_cal.is_scanning() {
+                        continue;
+                    }
                     self.last_frame_id = frame.frame_id;
                     self.last_readout_ms = frame.readout_ms;
                     self.last_cam_frame_at = Some(Instant::now());

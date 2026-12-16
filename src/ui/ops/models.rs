@@ -129,6 +129,18 @@ impl ArgusApp {
         }
     }
 
+    /// Lädt Stage-2 (Hive) und Stage-3 (Corrector) gemäß Auswahl in der Konfiguration
+    /// (leer = jeweils die neueste installierte Generation).
+    pub(in crate::ui) fn reload_stage23_models(&mut self) {
+        let _ = self
+            .orchestrator
+            .hive
+            .reload_variant(self.model_mgr.env(), &self.cfg.model.hive_variant);
+        let _ = self
+            .corrector
+            .load_variant(self.model_mgr.env(), &self.cfg.model.corrector_variant);
+    }
+
     pub(in crate::ui) fn reload_active_model(&mut self) {
         self.last_error = None;
         self.orchestrator.stop();
