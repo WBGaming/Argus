@@ -4,6 +4,7 @@ use crate::control::corrector::TemporalMode;
 use crate::orchestrator::hive::FusionMode;
 use crate::ui::ArgusApp;
 use crate::ui::i18n::{is_de, t};
+use crate::ui::ops::has_newer_successor;
 use crate::vision::v3_finetune::{
     detect_v3_flash_arch, find_cached_specialized, specialized_model_id,
 };
@@ -40,6 +41,9 @@ impl ArgusApp {
                 }
             });
         if changed_model {
+            // Bewusste Wahl einer älteren Generation merken (kein Auto-Anheben beim nächsten Start)
+            self.cfg.model.pinned =
+                has_newer_successor(&self.model_mgr, &self.cfg.model.active_id);
             if self.v3_auto_specialize {
                 if let Some(arch) = detect_v3_flash_arch(&self.cfg.model.active_id) {
                     let spec = self.current_v3_optics_spec();

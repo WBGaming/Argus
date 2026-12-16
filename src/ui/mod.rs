@@ -33,6 +33,7 @@ use crate::ui::eye_icon::ArgusEyeController;
 use crate::ui::graphs::GuidingGraphPanel;
 use crate::ui::i18n::{is_de, t};
 use crate::ui::viewport::LiveViewport;
+use crate::ui::windows::{TourAnchor, WelcomeTour};
 use crate::ui::wizard::{CalibMatrix, CalibrationWizard};
 use crate::vision::detector::DetectedStar;
 use crate::vision::model_manager::ModelManager;
@@ -53,6 +54,7 @@ enum ActiveTab {
     Wizard,
     Benchmark,
     PulseLog,
+    Help,
 }
 
 #[derive(Clone)]
@@ -179,6 +181,10 @@ pub struct ArgusApp {
     cloud_hub: Arc<Mutex<CloudHubState>>,
     show_cloud_window: bool,
     training_collector: TrainingCollector,
+    /// Willkommens-Tour beim ersten Start (über den Hilfe-Tab jederzeit neu startbar)
+    welcome: WelcomeTour,
+    /// Suchfeld im Hilfe-Tab
+    help_query: String,
 }
 
 impl ArgusApp {
@@ -190,17 +196,20 @@ impl ArgusApp {
             ModelManager::new("models").expect("Konnte ONNX-Runtime nicht initialisieren");
         model_mgr.set_parallelism(cfg.model.worker_instances, cfg.model.stars_per_instance);
 
+        // Konfiguriertes Modell laden; ältere Generation (V4.5) wird auf den lokal vorhandenen
+        // Nachfolger gleicher Größe (V4.6) angehoben, fehlende Modelle fallen auf das beste vorhandene zurück.
+        if let Some(id) =
+            ops::resolve_model_id(&model_mgr, &cfg.model.active_id, cfg.model.pinned)
+        {
+            cfg.model.active_id = id;
+        }
         let mut load_res = model_mgr.load_by_id(&cfg.model.active_id);
         if load_res.is_err() {
-            // Automatischer Fallback auf bestes vorhandenes Modell (V4.1/V4.2 bevorzugt)
-            let fallback_id = ["argus_v4_2_flash", "argus_v4_2_pro", "argus_v4_1_seeing", "argus_v2"]
-                .iter()
-                .find(|id| model_mgr.manifests().iter().any(|m| m.id == **id))
-                .map(|s| (*s).to_string())
-                .or_else(|| model_mgr.manifests().first().map(|m| m.id.clone()));
-            if let Some(fb) = fallback_id {
-                cfg.model.active_id = fb;
-                load_res = model_mgr.load_by_id(&cfg.model.active_id);
+            if let Some(fb) = ops::best_available_model_id(&model_mgr) {
+                if fb != cfg.model.active_id {
+                    cfg.model.active_id = fb;
+                    load_res = model_mgr.load_by_id(&cfg.model.active_id);
+                }
             }
         }
 
@@ -256,12 +265,16 @@ impl ArgusApp {
         let rotator_protocol = RotatorProtocol::from_str_lossy(&cfg.hardware.rotator_driver);
         let gain_input = cfg.hardware.camera_gain.unwrap_or(100);
 
+        // Netzwerkzugriff nur nach ausdrücklichem Opt-In: ohne Haken fragt Argus das CDN erst
+        // nach einem Klick im Cloud-Fenster (Standard: manuell).
         let cloud_hub = Arc::new(Mutex::new(CloudHubState::default()));
         let no_models_locally = !model_mgr.is_loaded();
-        if cfg.cloud.auto_check_models || no_models_locally {
+        if cfg.cloud.auto_check_updates {
             spawn_fetch_manifest(cfg.cloud.model_cdn_url.clone(), cloud_hub.clone());
         }
-        let show_cloud_window = no_models_locally;
+        // Bei der Erstinstallation übernimmt die Willkommens-Tour den Hinweis auf den Cloud-Button
+        let show_cloud_window = no_models_locally && cfg.welcome_done;
+        let welcome = WelcomeTour::new(!cfg.welcome_done);
 
         let discovery_worker = HardwareDiscoveryWorker::spawn();
         let _ = discovery_worker.tx.send(DiscoveryCmd::ScanAll {
@@ -362,6 +375,8 @@ impl ArgusApp {
             cloud_hub,
             show_cloud_window,
             training_collector: TrainingCollector::default(),
+            welcome,
+            help_query: String::new(),
         }
     }
 
@@ -384,6 +399,8 @@ impl eframe::App for ArgusApp {
                 .set_comet_velocity(ct.vx_px_s as f32, ct.vy_px_s as f32);
         }
         let eye_mode = self.current_eye_mode();
+        // Während der Willkommens-Tour blickt das Auge auf das gerade erklärte Element
+        self.eye.set_gaze_override(self.welcome.eye_gaze());
         self.eye.update(&ctx, frame, eye_mode);
 
         if self.wizard.apply_requested {
@@ -420,7 +437,7 @@ impl eframe::App for ArgusApp {
             self.show_top_bar(ui, &ctx, cloud_busy);
         });
 
-        egui::Panel::bottom("guiding_graph")
+        let graph_panel = egui::Panel::bottom("guiding_graph")
             .resizable(true)
             .default_size(250.0)
             .show(ui, |ui| {
@@ -439,6 +456,8 @@ impl eframe::App for ArgusApp {
                 self.graph_panel
                     .show(ui, self.controller.params.guide_rate_arcsec_s as f32);
             });
+        self.welcome
+            .set_anchor(TourAnchor::Graph, graph_panel.response.rect);
 
         egui::Panel::left("sidebar")
             .default_size(275.0)
@@ -470,12 +489,16 @@ impl eframe::App for ArgusApp {
             }
             ActiveTab::Benchmark => self.show_benchmark_tab(ui),
             ActiveTab::PulseLog => self.show_pulse_log_tab(ui),
+            ActiveTab::Help => self.show_help_tab(ui),
         });
 
         self.show_dark_dialogs(&ctx);
 
         // Argus Cloud Hub Modal (KI-Modell-Downloader & Opt-In Trainingsdaten-Upload)
         self.show_cloud_hub_window(&ctx);
+
+        // Willkommens-Tour als oberste Ebene (abgedunkelter Hintergrund + Erklär-Karte)
+        self.show_welcome_tour(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

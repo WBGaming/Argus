@@ -40,8 +40,12 @@ impl ArgusApp {
                         if ui
                             .add_enabled(
                                 refresh_enabled,
-                                egui::Button::new(t("🔄 Refresh", "🔄 Aktualisieren")),
+                                egui::Button::new(t("🔄 Check now", "🔄 Jetzt prüfen")),
                             )
+                            .on_hover_text(t(
+                                "Fetches the model list from models.argusguiding.com",
+                                "Lädt die Modell-Liste von models.argusguiding.com",
+                            ))
                             .clicked()
                         {
                             spawn_fetch_manifest(
@@ -60,6 +64,22 @@ impl ArgusApp {
                     .small()
                     .color(egui::Color32::from_rgb(165, 180, 198)),
                 );
+                if ui
+                    .checkbox(
+                        &mut self.cfg.cloud.auto_check_updates,
+                        t(
+                            "Check for new models automatically at startup",
+                            "Beim Start automatisch nach neuen Modellen suchen",
+                        ),
+                    )
+                    .on_hover_text(t(
+                        "Off by default: without this, Argus only connects to the CDN when you click.",
+                        "Standardmäßig aus: ohne Haken verbindet sich Argus nur nach deinem Klick mit dem CDN.",
+                    ))
+                    .changed()
+                {
+                    self.save_config();
+                }
                 ui.add_space(6.0);
 
                 if !snapshot.status_message.is_empty() {
@@ -84,11 +104,14 @@ impl ArgusApp {
 
                 ui.add_space(6.0);
                 if let Some(ref manifest) = snapshot.manifest {
+                    // Ältere Generationen (tier "legacy") nur einzeln, nicht im Sammel-Download
                     let missing_or_outdated: Vec<_> = manifest
                         .models
                         .iter()
                         .filter(|m| {
-                            check_local_model_status(models_dir, m) != LocalModelStatus::Installed
+                            m.tier != "legacy"
+                                && check_local_model_status(models_dir, m)
+                                    != LocalModelStatus::Installed
                         })
                         .cloned()
                         .collect();
@@ -147,6 +170,8 @@ impl ArgusApp {
                                                         "recommended" => (egui::Color32::from_rgb(163, 190, 140), t("RECOMMENDED", "EMPFOHLEN")),
                                                         "fast" => (egui::Color32::from_rgb(136, 192, 208), t("FAST", "SCHNELL")),
                                                         "lite" => (egui::Color32::from_rgb(235, 203, 139), "LITE"),
+                                                        "ultra" => (egui::Color32::from_rgb(215, 150, 245), "ULTRA"),
+                                                        "legacy" => (egui::Color32::from_rgb(130, 140, 155), t("LEGACY", "ÄLTER")),
                                                         _ => (egui::Color32::from_rgb(180, 142, 173), t("CORE", "KERN")),
                                                     };
                                                     ui.colored_label(
@@ -220,8 +245,8 @@ impl ArgusApp {
                     });
                 } else {
                     ui.label(t(
-                        "No manifest loaded yet. Click 'Refresh' above.",
-                        "Noch kein Verzeichnis geladen. Klicke oben auf „Aktualisieren“.",
+                        "Argus has not contacted the CDN yet. Click 'Check now' above to see the available models.",
+                        "Argus hat das CDN noch nicht kontaktiert. Klicke oben auf „Jetzt prüfen“, um die verfügbaren Modelle zu sehen.",
                     ));
                 }
 

@@ -2,6 +2,7 @@
 //! (Dark-Scan, Assistent, Guiding-Schritt, Kometen-Tracker, Stern-Inspektor, Viewport).
 
 use crate::hardware::alpaca::CameraEvent;
+use crate::hardware::bayer_luma_inplace;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
 use crate::ui::i18n::{is_de, t};
@@ -158,6 +159,17 @@ impl ArgusApp {
                         self.dark_cal.apply(&mut frame);
                     } else if self.hotpixel_clean_enabled && !self.wizard.is_scanning_hotpixels() {
                         self.wizard.clean_hot_pixels(&mut frame);
+                    }
+
+                    // Farbkamera (rohes Bayer-Mosaik, Bin 1): farbneutrale 3x3-Binomial-Luminanz nach der
+                    // Kalibrierung, genau wie in den V4.6-Trainingsdaten. Hardware-Binning summiert 2x2-Zellen
+                    // bereits farbneutral, dann bleibt der Frame unveraendert.
+                    if self
+                        .cam_info
+                        .as_ref()
+                        .is_some_and(|i| i.is_color && i.bin_x == 1 && i.bin_y == 1)
+                    {
+                        bayer_luma_inplace(&mut frame);
                     }
 
                     if self.wizard.is_running() && !self.mount_state.slewing {

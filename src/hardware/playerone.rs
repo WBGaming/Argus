@@ -516,6 +516,7 @@ impl CameraBackend for PlayerOneCamera {
             gain_max,
             sensor_temp_c: temp_c,
             can_pulse_guide: prop.is_has_st4_port != 0,
+            is_color: prop.is_color_camera != 0,
         };
         self.info = Some(info.clone());
         Ok(info)

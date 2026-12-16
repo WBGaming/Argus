@@ -1,15 +1,24 @@
 //! Kopfzeile: animiertes Auge, Tab-Leiste, Status, Cloud-Hub-Button, Sprachwahl.
 
-use crate::cloud::spawn_fetch_manifest;
 use crate::ui::{ActiveTab, ArgusApp};
 use crate::ui::i18n::{UiLanguage, set_language, t};
 use crate::ui::star_tracking::CometPhase;
+use crate::ui::windows::TourAnchor;
 use eframe::egui;
 
 impl ArgusApp {
+    /// Wechselt die UI-Sprache live, passt den Fenstertitel an und speichert die Konfiguration.
+    pub(in crate::ui) fn apply_language(&mut self, ctx: &egui::Context, lang: UiLanguage) {
+        self.cfg.language = lang;
+        set_language(lang);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(lang.window_title().to_string()));
+        self.save_config();
+    }
+
     pub(in crate::ui) fn show_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cloud_busy: bool) {
         ui.horizontal(|ui| {
             let eye_resp = self.eye.paint_header_eye(ui, 42.0);
+            self.welcome.set_anchor(TourAnchor::Eye, eye_resp.rect);
             if eye_resp.clicked() && self.last_error.is_some() {
                 self.last_error = None;
             }
@@ -26,17 +35,20 @@ impl ArgusApp {
                 ActiveTab::LiveViewport,
                 t("Live Viewport", "Live-Ansicht"),
             );
-            ui.selectable_value(&mut self.active_tab, ActiveTab::Hardware, "Hardware");
-            ui.selectable_value(
+            let r = ui.selectable_value(&mut self.active_tab, ActiveTab::Hardware, "Hardware");
+            self.welcome.set_anchor(TourAnchor::TabHardware, r.rect);
+            let r = ui.selectable_value(
                 &mut self.active_tab,
                 ActiveTab::AiEngine,
                 t("AI & Engine", "KI & Engine"),
             );
-            ui.selectable_value(
+            self.welcome.set_anchor(TourAnchor::TabAi, r.rect);
+            let r = ui.selectable_value(
                 &mut self.active_tab,
                 ActiveTab::Wizard,
                 t("Wizard", "Assistent"),
             );
+            self.welcome.set_anchor(TourAnchor::TabWizard, r.rect);
             ui.selectable_value(
                 &mut self.active_tab,
                 ActiveTab::Benchmark,
@@ -47,6 +59,12 @@ impl ArgusApp {
                 ActiveTab::PulseLog,
                 format!("📜 {} ({})", t("Pulse Log", "Pulse-Log"), self.pulse_log.len()),
             );
+            let r = ui.selectable_value(
+                &mut self.active_tab,
+                ActiveTab::Help,
+                t("❓ Help", "❓ Hilfe"),
+            );
+            self.welcome.set_anchor(TourAnchor::TabHelp, r.rect);
             ui.separator();
             let cloud_btn_label = if !self.model_mgr.is_loaded() {
                 t("☁ Download Models!", "☁ Modelle laden!")
@@ -65,28 +83,14 @@ impl ArgusApp {
             } else {
                 egui::Button::new(cloud_btn_label)
             };
-            if ui
-                .add(cloud_btn)
-                .on_hover_text(t(
-                    "Argus Cloud: Download AI models from CDN & optional training telemetry",
-                    "Argus Cloud: KI-Modelle vom CDN laden & optionale Trainings-Telemetrie",
-                ))
-                .clicked()
-            {
+            let cloud_resp = ui.add(cloud_btn).on_hover_text(t(
+                "Argus Cloud: Download AI models from CDN & optional training telemetry. Argus only goes online when you click.",
+                "Argus Cloud: KI-Modelle vom CDN laden & optionale Trainings-Telemetrie. Argus geht nur nach deinem Klick online.",
+            ));
+            self.welcome.set_anchor(TourAnchor::Cloud, cloud_resp.rect);
+            if cloud_resp.clicked() {
+                // Nur Fenster öffnen: die Verbindung zum CDN startet erst mit „Jetzt prüfen“
                 self.show_cloud_window = !self.show_cloud_window;
-                if self.show_cloud_window {
-                    let has_manifest = self
-                        .cloud_hub
-                        .lock()
-                        .map(|st| st.manifest.is_some())
-                        .unwrap_or(false);
-                    if !has_manifest {
-                        spawn_fetch_manifest(
-                            self.cfg.cloud.model_cdn_url.clone(),
-                            self.cloud_hub.clone(),
-                        );
-                    }
-                }
             }
             ui.separator();
             ui.label(&self.status_line);
@@ -151,20 +155,17 @@ impl ArgusApp {
 
             // Sprach-Dropdown ganz rechts in der Kopfzeile (EN Standard / DE umschaltbar)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let prev_lang = self.cfg.language;
-                egui::ComboBox::from_id_salt("ui_lang_combo")
+                let mut lang = self.cfg.language;
+                let combo = egui::ComboBox::from_id_salt("ui_lang_combo")
                     .width(64.0)
-                    .selected_text(format!("🌐 {}", self.cfg.language.code()))
+                    .selected_text(format!("🌐 {}", lang.code()))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.cfg.language, UiLanguage::En, "🇬🇧 English");
-                        ui.selectable_value(&mut self.cfg.language, UiLanguage::De, "🇩🇪 Deutsch");
+                        ui.selectable_value(&mut lang, UiLanguage::En, "🇬🇧 English");
+                        ui.selectable_value(&mut lang, UiLanguage::De, "🇩🇪 Deutsch");
                     });
-                if self.cfg.language != prev_lang {
-                    set_language(self.cfg.language);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(
-                        self.cfg.language.window_title().to_string(),
-                    ));
-                    self.save_config();
+                self.welcome.set_anchor(TourAnchor::Language, combo.response.rect);
+                if lang != self.cfg.language {
+                    self.apply_language(ctx, lang);
                 }
             });
         });

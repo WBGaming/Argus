@@ -184,6 +184,122 @@ pub struct CameraInfo {
     pub gain_max: Option<i32>,
     pub sensor_temp_c: Option<f64>,
     pub can_pulse_guide: bool,
+    /// Farbsensor, der ein rohes Bayer-/CFA-Mosaik liefert (OSC). Argus wandelt solche Frames bei Bin 1
+    /// mit `bayer_luma_inplace` in ein farbneutrales Luminanzbild um, bevor Sterne gemessen werden.
+    pub is_color: bool,
+}
+
+/// 3x3-Binomial-Luminanz `[1,2,1] x [1,2,1] / 16` fuer rohe Bayer-Mosaike (beliebige 2x2-Phase).
+///
+/// Jedes Ausgabepixel enthaelt R, G und B im festen Verhaeltnis 1:2:1, egal auf welcher Farbe es liegt.
+/// Damit verschwindet das Schachbrettmuster des Farbfilters, ohne dass Sternschwerpunkte verschoben
+/// werden (symmetrischer Kern) und ohne Debayering-Interpolation. Raender werden repliziert.
+/// Identisch zur Trainingsdaten-Erzeugung von Argus V4.6 (`training/sim_v4_6.py`).
+pub fn bayer_luma_inplace(frame: &mut CameraFrame) {
+    let (w, h) = (frame.width, frame.height);
+    if w < 2 || h < 2 || frame.pixels.len() != w * h {
+        return;
+    }
+    let src = &frame.pixels;
+    // Horizontaler Durchgang [1,2,1] (Summe <= 4 * 65535 passt in u32)
+    let mut tmp = vec![0u32; w * h];
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        for x in 0..w {
+            let l = row[x.saturating_sub(1)] as u32;
+            let r = row[(x + 1).min(w - 1)] as u32;
+            tmp[y * w + x] = l + 2 * row[x] as u32 + r;
+        }
+    }
+    // Vertikaler Durchgang [1,2,1], /16 mit Rundung
+    let mut out = vec![0u16; w * h];
+    for y in 0..h {
+        let up = y.saturating_sub(1) * w;
+        let mid = y * w;
+        let dn = (y + 1).min(h - 1) * w;
+        for x in 0..w {
+            let s = tmp[up + x] + 2 * tmp[mid + x] + tmp[dn + x];
+            out[mid + x] = ((s + 8) / 16).min(u16::MAX as u32) as u16;
+        }
+    }
+    frame.pixels = out;
+}
+
+#[cfg(test)]
+mod bayer_luma_tests {
+    use super::*;
+
+    fn frame(w: usize, h: usize, f: impl Fn(usize, usize) -> u16) -> CameraFrame {
+        CameraFrame {
+            frame_id: 0,
+            width: w,
+            height: h,
+            max_adu: 65535,
+            pixels: (0..w * h).map(|i| f(i % w, i / w)).collect(),
+            exposure_s: 1.0,
+            readout_ms: 0.0,
+            captured_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn flat_bayer_field_becomes_flat() {
+        // RGGB-Mosaik eines grauen Himmels mit Kanalgewinnen R=1000, G=2000, B=600 -> ueberall (1000+2*2000+600)/4
+        let mut f = frame(12, 10, |x, y| match (x % 2, y % 2) {
+            (0, 0) => 1000,
+            (1, 1) => 600,
+            _ => 2000,
+        });
+        bayer_luma_inplace(&mut f);
+        let inner: Vec<u16> = (1..9).flat_map(|y| (1..11).map(move |x| (x, y))).map(|(x, y)| f.pixels[y * 12 + x]).collect();
+        assert!(inner.iter().all(|&v| v == 1400), "{inner:?}");
+    }
+
+    #[test]
+    fn symmetric_star_keeps_its_centroid() {
+        let (cx, cy) = (8.3_f64, 7.6_f64);
+        let star = |bayer: bool| {
+            frame(17, 16, move |x, y| {
+                let r2 = (x as f64 - cx).powi(2) + (y as f64 - cy).powi(2);
+                let gain = if !bayer {
+                    (0.7 + 2.0 * 1.0 + 0.4) / 4.0
+                } else {
+                    match (x % 2, y % 2) {
+                        (0, 0) => 0.7,
+                        (1, 1) => 0.4,
+                        _ => 1.0,
+                    }
+                };
+                (100.0 + 20000.0 * gain * (-r2 / (2.0 * 1.6_f64.powi(2))).exp()) as u16
+            })
+        };
+        let mut f = star(true);
+        let mut mono = star(false);
+        bayer_luma_inplace(&mut mono);
+        let centroid = |f: &CameraFrame| {
+            let (mut s, mut sx, mut sy) = (0.0, 0.0, 0.0);
+            for (i, &p) in f.pixels.iter().enumerate() {
+                let v = (p as f64 - 100.0).max(0.0);
+                s += v;
+                sx += v * (i % f.width) as f64;
+                sy += v * (i / f.width) as f64;
+            }
+            (sx / s, sy / s)
+        };
+        let before = centroid(&f);
+        bayer_luma_inplace(&mut f);
+        let after = centroid(&f);
+        assert!((after.0 - before.0).abs() < 0.02 && (after.1 - before.1).abs() < 0.02, "{before:?} -> {after:?}");
+        // Das Schachbrett ist weg: das Bild gleicht dem desselben Sterns auf einem Mono-Sensor
+        let peak = *mono.pixels.iter().max().unwrap() as f64 - 100.0;
+        let worst = f
+            .pixels
+            .iter()
+            .zip(&mono.pixels)
+            .map(|(&a, &b)| (a as f64 - b as f64).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 0.05 * peak, "Restmuster {worst:.0} ADU bei Peak {peak:.0} ADU");
+    }
 }
 
 #[derive(Debug, Clone)]

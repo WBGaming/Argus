@@ -71,6 +71,57 @@ pub fn t<'a>(en: &'a str, de: &'a str) -> &'a str {
     }
 }
 
+/// Ordnet einen Locale-Bezeichner (`de_DE.UTF-8`, `de-AT`, `en_US`, ...) einer UI-Sprache zu.
+#[cfg(any(not(windows), test))]
+fn language_from_locale(locale: &str) -> Option<UiLanguage> {
+    let l = locale.trim().to_ascii_lowercase();
+    if l.is_empty() || l == "c" || l == "posix" {
+        return None;
+    }
+    if l.starts_with("de") {
+        Some(UiLanguage::De)
+    } else {
+        Some(UiLanguage::En)
+    }
+}
+
+/// Erkennt die Sprache des Betriebssystems (nur lokal, keine Netzwerkanfrage).
+/// Deutsch bei deutscher Systemsprache, sonst Englisch.
+pub fn detect_system_language() -> UiLanguage {
+    #[cfg(windows)]
+    {
+        // LANGID: untere 10 Bit = Primärsprache, 0x07 = Deutsch (de-DE, de-AT, de-CH, ...)
+        let lang_id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+        if lang_id & 0x3ff == 0x07 {
+            return UiLanguage::De;
+        }
+        UiLanguage::En
+    }
+    #[cfg(not(windows))]
+    {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+            if let Ok(v) = std::env::var(var) {
+                if let Some(lang) = language_from_locale(&v) {
+                    return lang;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // GUI-Apps erben unter macOS meist kein LANG: Systemeinstellung direkt lesen
+            if let Ok(out) = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleLocale"])
+                .output()
+            {
+                if let Some(lang) = language_from_locale(&String::from_utf8_lossy(&out.stdout)) {
+                    return lang;
+                }
+            }
+        }
+        UiLanguage::En
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +133,15 @@ mod tests {
         set_language(UiLanguage::De);
         assert_eq!(t("Start Guiding", "Guiding starten"), "Guiding starten");
         set_language(UiLanguage::En);
+    }
+
+    #[test]
+    fn locale_strings_map_to_ui_language() {
+        assert_eq!(language_from_locale("de_DE.UTF-8"), Some(UiLanguage::De));
+        assert_eq!(language_from_locale("de-AT"), Some(UiLanguage::De));
+        assert_eq!(language_from_locale("en_US.UTF-8"), Some(UiLanguage::En));
+        assert_eq!(language_from_locale("fr_FR"), Some(UiLanguage::En));
+        assert_eq!(language_from_locale("C"), None);
+        assert_eq!(language_from_locale(""), None);
     }
 }

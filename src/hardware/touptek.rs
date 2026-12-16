@@ -526,6 +526,7 @@ impl CameraBackend for ToupTekCamera {
             gain_max,
             sensor_temp_c: temp_c,
             can_pulse_guide: has_st4 && sdk.st4_guide.is_some(),
+            is_color: !is_mono,
         };
         self.info = Some(info.clone());
         Ok(info)

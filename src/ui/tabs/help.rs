@@ -1,0 +1,369 @@
+//! Hilfe-Tab: durchsuchbare FAQ (EN/DE), Neustart der Willkommens-Tour, Links.
+
+use crate::ui::ArgusApp;
+use crate::ui::i18n::{is_de, t};
+use eframe::egui::{self, Color32, RichText};
+
+/// Eine Frage mit Antwort, jeweils (Englisch, Deutsch).
+struct Faq {
+    q: (&'static str, &'static str),
+    a: (&'static str, &'static str),
+}
+
+struct FaqSection {
+    title: (&'static str, &'static str),
+    items: &'static [Faq],
+}
+
+const FAQ: &[FaqSection] = &[
+    FaqSection {
+        title: ("Getting started", "Erste Schritte"),
+        items: &[
+            Faq {
+                q: ("What is Argus?", "Was ist Argus?"),
+                a: (
+                    "Argus is a multi-star autoguider. Instead of following a single guide star with a centroid algorithm, it measures up to 20 or more stars at once with small neural networks (Stage 1), fuses them into one robust position (Stage 2, Hive), and predicts mount behaviour over time (Stage 3, Corrector + PPEC). Everything runs locally on your CPU.",
+                    "Argus ist ein Mehrstern-Autoguider. Statt einen einzelnen Leitstern mit einem Schwerpunkt-Algorithmus zu verfolgen, vermisst Argus 20 und mehr Sterne gleichzeitig mit kleinen neuronalen Netzen (Stufe 1), verschmilzt sie zu einer robusten Position (Stufe 2, Hive) und sagt das Verhalten der Montierung über die Zeit voraus (Stufe 3, Korrektor + PPEC). Alles läuft lokal auf deiner CPU.",
+                ),
+            },
+            Faq {
+                q: ("What are the first steps after installing?", "Was sind die ersten Schritte nach der Installation?"),
+                a: (
+                    "1. Click Cloud at the top and download the models (V4.6 Pro is recommended).\n2. Open the Hardware tab, connect guide camera and mount, and enter focal length and pixel size.\n3. Press Start Loop in the sidebar and focus until stars look sharp.\n4. Run the Wizard tab once to calibrate.\n5. Press Start Guiding.",
+                    "1. Oben auf Cloud klicken und die Modelle laden (empfohlen: V4.6 Pro).\n2. Im Tab Hardware Guide-Kamera und Montierung verbinden und Brennweite sowie Pixelgröße eintragen.\n3. In der Seitenleiste Loop starten und fokussieren, bis die Sterne scharf sind.\n4. Einmal den Tab Assistent zur Kalibrierung durchlaufen.\n5. Guiding starten.",
+                ),
+            },
+            Faq {
+                q: ("What equipment do I need?", "Welche Ausrüstung brauche ich?"),
+                a: (
+                    "A guide camera (on a guide scope or an off-axis guider) and a mount that accepts guide pulses, either via ASCOM, ASCOM Alpaca or INDI, or via the ST-4 port of the guide camera.",
+                    "Eine Guide-Kamera (an einem Leitrohr oder einem Off-Axis-Guider) und eine Montierung, die Guide-Impulse annimmt, entweder über ASCOM, ASCOM Alpaca oder INDI oder über den ST-4-Anschluss der Guide-Kamera.",
+                ),
+            },
+            Faq {
+                q: ("Can I see the welcome tour again?", "Kann ich die Willkommens-Tour noch einmal sehen?"),
+                a: (
+                    "Yes, use the button 'Restart welcome tour' at the top of this Help tab.",
+                    "Ja, über den Button „Willkommens-Tour neu starten“ oben in diesem Hilfe-Tab.",
+                ),
+            },
+        ],
+    },
+    FaqSection {
+        title: ("AI models & Cloud", "KI-Modelle & Cloud"),
+        items: &[
+            Faq {
+                q: ("Which model should I use?", "Welches Modell soll ich verwenden?"),
+                a: (
+                    "Pro: the best choice for most PCs (about 21 ms for 20 stars).\nFlash: faster, for high guide rates or weaker CPUs (about 12 ms).\nFlash Lite: for mini PCs, Intel N100 and Raspberry Pi (about 8 ms).\nUltra: maximum precision for fast desktop CPUs (about 56 ms).\nThe CPU Benchmark tab shows how fast each model runs on your machine.",
+                    "Pro: die beste Wahl für die meisten PCs (etwa 21 ms für 20 Sterne).\nFlash: schneller, für hohe Guide-Raten oder schwächere CPUs (etwa 12 ms).\nFlash Lite: für Mini-PCs, Intel N100 und Raspberry Pi (etwa 8 ms).\nUltra: maximale Präzision für schnelle Desktop-CPUs (etwa 56 ms).\nDer Tab CPU-Benchmark zeigt, wie schnell jedes Modell auf deinem Rechner läuft.",
+                ),
+            },
+            Faq {
+                q: ("What is new in V4.6?", "Was ist neu in V4.6?"),
+                a: (
+                    "V4.6 was trained on a far more realistic sky simulation: physical atmospheric turbulence for apertures from 30 mm to 20 inch, colour cameras with Bayer pattern, wind and mount vibration during the exposure, long exposures and uncalibrated frames. It is about 10 to 12 percent more accurate than V4.5 overall, and up to 25 percent better with colour cameras and bright stars. Its uncertainty estimate is now honest, so the swarm fusion weights every star correctly.",
+                    "V4.6 wurde mit einer deutlich realistischeren Himmelssimulation trainiert: physikalische Luftturbulenz für Öffnungen von 30 mm bis 20 Zoll, Farbkameras mit Bayer-Muster, Wind und Montierungsvibration während der Belichtung, lange Belichtungen und unkalibrierte Bilder. Insgesamt ist V4.6 etwa 10 bis 12 Prozent genauer als V4.5, bei Farbkameras und hellen Sternen bis zu 25 Prozent. Die Unsicherheitsschätzung ist jetzt ehrlich, dadurch gewichtet die Schwarm-Fusion jeden Stern richtig.",
+                ),
+            },
+            Faq {
+                q: ("Does Argus go online by itself?", "Geht Argus von selbst online?"),
+                a: (
+                    "No. Argus only contacts models.argusguiding.com after you click 'Check now' or a download button in the Cloud window. If you want, you can enable an automatic check at startup there; it is off by default. Hardware discovery only searches your own computer and local network.",
+                    "Nein. Argus kontaktiert models.argusguiding.com erst, wenn du im Cloud-Fenster auf „Jetzt prüfen“ oder einen Download-Button klickst. Wenn du möchtest, kannst du dort eine automatische Prüfung beim Start einschalten; sie ist standardmäßig aus. Die Hardware-Suche durchsucht nur deinen eigenen Rechner und dein lokales Netzwerk.",
+                ),
+            },
+            Faq {
+                q: ("Is any of my data uploaded?", "Werden Daten von mir hochgeladen?"),
+                a: (
+                    "Only if you opt in. Training data collection is off by default. When enabled, Argus collects small anonymous 32x32 pixel crops around guide stars plus seeing and signal values. Nothing is sent until you click 'Send anonymized now'. No sky coordinates, file paths or serial numbers are included.",
+                    "Nur wenn du zustimmst. Das Sammeln von Trainingsdaten ist standardmäßig aus. Eingeschaltet sammelt Argus kleine anonyme 32x32-Pixel-Ausschnitte um Leitsterne sowie Seeing- und Signalwerte. Gesendet wird erst, wenn du auf „Jetzt anonymisiert senden“ klickst. Himmelskoordinaten, Dateipfade oder Seriennummern sind nie enthalten.",
+                ),
+            },
+            Faq {
+                q: ("I have V4.6 installed, why does Argus still use V4.5?", "V4.6 ist installiert, warum nutzt Argus noch V4.5?"),
+                a: (
+                    "Argus switches from V4.5 to the V4.6 model of the same size automatically, unless you selected V4.5 by hand in the AI & Engine tab. In that case your choice is kept. Pick the V4.6 model there to switch back.",
+                    "Argus wechselt automatisch von V4.5 auf das V4.6-Modell gleicher Größe, außer du hast V4.5 im Tab KI & Engine von Hand gewählt. Dann bleibt deine Wahl erhalten. Wähle dort das V4.6-Modell, um zurückzuwechseln.",
+                ),
+            },
+            Faq {
+                q: ("Can I install models without internet?", "Kann ich Modelle ohne Internet installieren?"),
+                a: (
+                    "Yes. Copy the .onnx file together with its .json file into the models folder of your Argus data directory (see 'Where does Argus store its files?') and restart Argus.",
+                    "Ja. Kopiere die .onnx-Datei zusammen mit der zugehörigen .json-Datei in den Ordner models deines Argus-Datenverzeichnisses (siehe „Wo speichert Argus seine Dateien?“) und starte Argus neu.",
+                ),
+            },
+        ],
+    },
+    FaqSection {
+        title: ("Hardware", "Hardware"),
+        items: &[
+            Faq {
+                q: ("Which cameras are supported?", "Welche Kameras werden unterstützt?"),
+                a: (
+                    "Natively via the vendor SDK: ZWO ASI, QHY, Player One, ToupTek-based cameras (Omegon, Altair, Ogma) and SVBONY. Any other camera works via ASCOM (Windows), ASCOM Alpaca or INDI.",
+                    "Direkt über das Hersteller-SDK: ZWO ASI, QHY, Player One, Kameras auf ToupTek-Basis (Omegon, Altair, Ogma) und SVBONY. Jede andere Kamera funktioniert über ASCOM (Windows), ASCOM Alpaca oder INDI.",
+                ),
+            },
+            Faq {
+                q: ("My camera is not found. What can I do?", "Meine Kamera wird nicht gefunden. Was tun?"),
+                a: (
+                    "Check that the vendor driver is installed and the camera is plugged in directly (avoid weak USB hubs). Close other programs that may hold the camera, since only one program can use it at a time. For ASCOM Alpaca, make sure the Alpaca server is running. Then click 'Scan All Drivers & Network' in the Hardware tab.",
+                    "Prüfe, ob der Herstellertreiber installiert und die Kamera direkt angeschlossen ist (schwache USB-Hubs meiden). Schließe andere Programme, die die Kamera belegen könnten, denn nur ein Programm kann sie gleichzeitig nutzen. Bei ASCOM Alpaca muss der Alpaca-Server laufen. Danach im Tab Hardware auf „Alle Treiber & Netzwerk scannen“ klicken.",
+                ),
+            },
+            Faq {
+                q: ("How do I connect my mount?", "Wie verbinde ich meine Montierung?"),
+                a: (
+                    "In the Hardware tab choose ASCOM (Windows), ASCOM Alpaca or INDI and select your mount. If your mount has no computer connection, connect an ST-4 cable from the guide camera to the mount and choose 'On-Camera ST-4'.",
+                    "Im Tab Hardware ASCOM (Windows), ASCOM Alpaca oder INDI wählen und die Montierung auswählen. Hat die Montierung keine Computerverbindung, ein ST-4-Kabel von der Guide-Kamera zur Montierung stecken und „On-Camera ST-4“ wählen.",
+                ),
+            },
+            Faq {
+                q: ("Can I use a colour (OSC) guide camera?", "Kann ich eine Farbkamera (OSC) als Guide-Kamera nutzen?"),
+                a: (
+                    "Yes. At binning 1x1 Argus automatically smooths the Bayer pattern into a clean luminance image before measuring stars. With 2x2 binning the camera already combines the colour pixels.",
+                    "Ja. Bei Binning 1x1 glättet Argus das Bayer-Muster automatisch zu einem sauberen Luminanzbild, bevor die Sterne vermessen werden. Bei 2x2-Binning fasst die Kamera die Farbpixel bereits selbst zusammen.",
+                ),
+            },
+            Faq {
+                q: ("I use an off-axis guider with a rotator.", "Ich nutze einen Off-Axis-Guider mit Rotator."),
+                a: (
+                    "Enable 'OAG Mode' under Rotator & OAG Calibration Sync in the Hardware tab and connect the rotator. Argus then rotates the calibration live with the rotator angle, so you do not need to recalibrate after rotating.",
+                    "Im Tab Hardware unter Rotator & OAG-Kalibrierungs-Sync den OAG-Modus aktivieren und den Rotator verbinden. Argus dreht die Kalibrierung dann live mit dem Rotatorwinkel mit, ein Neukalibrieren nach dem Drehen ist nicht nötig.",
+                ),
+            },
+        ],
+    },
+    FaqSection {
+        title: ("Calibration & guiding", "Kalibrierung & Guiding"),
+        items: &[
+            Faq {
+                q: ("How do I calibrate?", "Wie kalibriere ich?"),
+                a: (
+                    "Start the loop, then open the Wizard tab. It runs four phases: sensor and hot pixels, seeing, mount axes and periodic error. Point the telescope near the meridian and the celestial equator for best results. You only need to repeat it when you change the guide camera, its orientation or the guide scope.",
+                    "Loop starten, dann den Tab Assistent öffnen. Er durchläuft vier Phasen: Sensor und Hotpixel, Seeing, Montierungsachsen und periodischer Fehler. Für das beste Ergebnis das Teleskop nahe Meridian und Himmelsäquator ausrichten. Wiederholen musst du das nur, wenn du Guide-Kamera, deren Ausrichtung oder das Leitrohr änderst.",
+                ),
+            },
+            Faq {
+                q: ("Do I need to recalibrate after a meridian flip?", "Muss ich nach einem Meridian-Flip neu kalibrieren?"),
+                a: (
+                    "No. Argus reads the pier side from the mount and flips the calibration automatically.",
+                    "Nein. Argus liest die Pier-Seite von der Montierung und spiegelt die Kalibrierung automatisch.",
+                ),
+            },
+            Faq {
+                q: ("Which exposure time should I use?", "Welche Belichtungszeit soll ich verwenden?"),
+                a: (
+                    "Usually 1 to 2 seconds. Shorter exposures follow seeing too much, longer ones react slowly to wind. Auto-Exposure in the sidebar picks a time automatically and snaps it to your dark library.",
+                    "Meist 1 bis 2 Sekunden. Kürzere Belichtungen folgen zu sehr dem Seeing, längere reagieren träge auf Wind. Die Belichtungsautomatik in der Seitenleiste wählt die Zeit automatisch und rastet sie auf deine Dark-Bibliothek ein.",
+                ),
+            },
+            Faq {
+                q: ("Do I need dark frames?", "Brauche ich Dark-Frames?"),
+                a: (
+                    "Recommended, but not required. Build a dark library in the Hardware tab with the lens cap on; Argus then removes hot pixels and amp glow. V4.6 also handles uncalibrated frames well.",
+                    "Empfohlen, aber nicht nötig. Im Tab Hardware mit aufgesetzter Kappe eine Dark-Bibliothek erstellen; Argus entfernt dann Hotpixel und Verstärkerglühen. V4.6 kommt aber auch mit unkalibrierten Bildern gut zurecht.",
+                ),
+            },
+            Faq {
+                q: ("What does PPEC do?", "Was macht PPEC?"),
+                a: (
+                    "Predictive periodic error correction. Argus learns the periodic error of your mount's worm gear and corrects it before it shows up in the guide star. After a slew it finds the worm phase again within about 15 to 30 seconds.",
+                    "Vorausschauende Korrektur des periodischen Fehlers. Argus lernt den periodischen Fehler der Schnecke deiner Montierung und korrigiert ihn, bevor er im Leitstern sichtbar wird. Nach einem Schwenk findet Argus die Schneckenphase in etwa 15 bis 30 Sekunden wieder.",
+                ),
+            },
+            Faq {
+                q: ("What happens when clouds pass?", "Was passiert, wenn Wolken durchziehen?"),
+                a: (
+                    "With cloud coasting enabled, Argus keeps correcting the known drift and periodic error blindly while all stars are hidden, and locks back on when they return. The eye turns amber during that time.",
+                    "Mit aktivierter Wolken-Überbrückung korrigiert Argus die bekannte Drift und den periodischen Fehler blind weiter, solange alle Sterne verdeckt sind, und rastet wieder ein, sobald sie zurück sind. Das Auge wird in dieser Zeit bernsteinfarben.",
+                ),
+            },
+            Faq {
+                q: ("Can Argus guide on a comet?", "Kann Argus auf einen Kometen guiden?"),
+                a: (
+                    "Yes. Click on the comet and use 'Comet Vector & Main Scope' in the star inspector: Argus measures the comet's motion against the star field and then shifts the lock position at exactly that rate.",
+                    "Ja. Klicke auf den Kometen und nutze „Kometen-Vektor & Hauptoptik“ im Stern-Inspektor: Argus misst die Bewegung des Kometen gegenüber dem Sternfeld und verschiebt die Lock-Position danach genau mit dieser Rate.",
+                ),
+            },
+        ],
+    },
+    FaqSection {
+        title: ("N.I.N.A. & other software", "N.I.N.A. & andere Software"),
+        items: &[
+            Faq {
+                q: ("How do I use Argus with N.I.N.A.?", "Wie nutze ich Argus mit N.I.N.A.?"),
+                a: (
+                    "Argus speaks the PHD2 protocol. In N.I.N.A. select 'PHD2' as guider with host localhost and port 4400, then connect while Argus is running. Dithering, settling and guiding start and stop work as with PHD2.",
+                    "Argus spricht das PHD2-Protokoll. In N.I.N.A. als Guider „PHD2“ mit Host localhost und Port 4400 wählen und verbinden, während Argus läuft. Dithering, Settling sowie Start und Stopp des Guidings funktionieren wie mit PHD2.",
+                ),
+            },
+            Faq {
+                q: ("Can I analyse my guiding in PHD2 Log Viewer?", "Kann ich mein Guiding im PHD2 Log Viewer auswerten?"),
+                a: (
+                    "Yes. Argus writes PHD2-compatible guide logs to logs/PHD2_GuideLog_*.txt in its data directory.",
+                    "Ja. Argus schreibt PHD2-kompatible Guide-Logs nach logs/PHD2_GuideLog_*.txt in seinem Datenverzeichnis.",
+                ),
+            },
+        ],
+    },
+    FaqSection {
+        title: ("Troubleshooting", "Fehlersuche"),
+        items: &[
+            Faq {
+                q: ("The eye turned red. What does that mean?", "Das Auge ist rot. Was bedeutet das?"),
+                a: (
+                    "Something needs your attention, for example a lost connection or a missing model. Read the status line next to the tabs, then click the eye to dismiss the warning.",
+                    "Etwas braucht deine Aufmerksamkeit, zum Beispiel eine verlorene Verbindung oder ein fehlendes Modell. Lies die Statuszeile neben den Tabs und klicke dann aufs Auge, um die Warnung zurückzusetzen.",
+                ),
+            },
+            Faq {
+                q: ("Argus keeps losing the stars.", "Argus verliert ständig die Sterne."),
+                a: (
+                    "Check focus first. Then try a longer exposure or a higher gain, and make sure no dew is forming on the optics. When a star-lost error happens, Argus saves a diagnostic FITS image to the logs folder that helps with analysis.",
+                    "Prüfe zuerst den Fokus. Dann eine längere Belichtung oder einen höheren Gain probieren und sicherstellen, dass sich kein Tau auf der Optik bildet. Bei einem Sternverlust speichert Argus ein Diagnose-FITS im Ordner logs, das bei der Analyse hilft.",
+                ),
+            },
+            Faq {
+                q: ("Guiding oscillates or overshoots.", "Das Guiding schwingt oder überkorrigiert."),
+                a: (
+                    "Repeat the calibration first, since a wrong guide rate is the most common cause. If DEC jumps back and forth, set the DEC backlash or restrict DEC to one direction in the Controller section of the sidebar. Wind and an unbalanced mount also cause this.",
+                    "Wiederhole zuerst die Kalibrierung, denn eine falsche Guide-Rate ist die häufigste Ursache. Springt DEC hin und her, im Bereich Regler der Seitenleiste das DEC-Getriebespiel einstellen oder DEC auf eine Richtung beschränken. Auch Wind und eine schlecht ausbalancierte Montierung führen dazu.",
+                ),
+            },
+            Faq {
+                q: ("Argus uses a lot of CPU.", "Argus braucht viel CPU."),
+                a: (
+                    "Choose a smaller model (Flash or Flash Lite) or fewer stars in the AI & Engine tab. The CPU Benchmark tab shows the time per frame for each model.",
+                    "Wähle im Tab KI & Engine ein kleineres Modell (Flash oder Flash Lite) oder weniger Sterne. Der Tab CPU-Benchmark zeigt die Zeit pro Bild für jedes Modell.",
+                ),
+            },
+            Faq {
+                q: ("Where does Argus store its files?", "Wo speichert Argus seine Dateien?"),
+                a: (
+                    "Windows: next to argus.exe if that folder is writable, otherwise in %LOCALAPPDATA%\\Argus.\nLinux: ~/.local/share/argus\nmacOS: ~/Library/Application Support/Argus\nInside you find config.toml (settings), models (AI models), mounts (mount profiles and dark library) and logs (guide logs, session log, diagnostics).",
+                    "Windows: neben argus.exe, wenn der Ordner beschreibbar ist, sonst in %LOCALAPPDATA%\\Argus.\nLinux: ~/.local/share/argus\nmacOS: ~/Library/Application Support/Argus\nDarin liegen config.toml (Einstellungen), models (KI-Modelle), mounts (Montierungsprofile und Dark-Bibliothek) und logs (Guide-Logs, Sitzungslog, Diagnosen).",
+                ),
+            },
+            Faq {
+                q: ("How do I reset all settings?", "Wie setze ich alle Einstellungen zurück?"),
+                a: (
+                    "Close Argus and delete config.toml in the data directory. On the next start Argus begins fresh, including the welcome tour. Models, dark library and logs are kept.",
+                    "Argus schließen und config.toml im Datenverzeichnis löschen. Beim nächsten Start beginnt Argus frisch, inklusive Willkommens-Tour. Modelle, Dark-Bibliothek und Logs bleiben erhalten.",
+                ),
+            },
+            Faq {
+                q: ("Where can I report a bug?", "Wo kann ich einen Fehler melden?"),
+                a: (
+                    "On GitHub at github.com/WBGaming/Argus (Issues). Please attach logs/argus_session.log and, if available, the diagnostic FITS from the logs folder.",
+                    "Auf GitHub unter github.com/WBGaming/Argus (Issues). Bitte logs/argus_session.log und, falls vorhanden, das Diagnose-FITS aus dem Ordner logs anhängen.",
+                ),
+            },
+        ],
+    },
+];
+
+impl ArgusApp {
+    pub(in crate::ui) fn show_help_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(t("Help & FAQ", "Hilfe & FAQ"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(t("▶ Restart welcome tour", "▶ Willkommens-Tour neu starten"))
+                    .clicked()
+                {
+                    self.restart_welcome_tour();
+                }
+            });
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(t("🔎 Search:", "🔎 Suche:"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.help_query)
+                    .hint_text(t("e.g. N.I.N.A., dark, color camera", "z. B. N.I.N.A., Dark, Farbkamera"))
+                    .desired_width(320.0),
+            );
+            if !self.help_query.is_empty() && ui.small_button("✖").clicked() {
+                self.help_query.clear();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.hyperlink_to("argusguiding.com", "https://argusguiding.com");
+            ui.label("·");
+            ui.hyperlink_to(
+                t("Report a bug on GitHub", "Fehler auf GitHub melden"),
+                "https://github.com/WBGaming/Argus/issues",
+            );
+            ui.label("·");
+            ui.label(
+                RichText::new(format!("Argus v{}", env!("CARGO_PKG_VERSION")))
+                    .color(Color32::from_rgb(140, 155, 175)),
+            );
+        });
+        ui.separator();
+
+        let query = self.help_query.trim().to_lowercase();
+        let de = is_de();
+        let pick = |p: (&'static str, &'static str)| if de { p.1 } else { p.0 };
+        let mut any_hit = false;
+
+        egui::ScrollArea::vertical()
+            .id_salt("help_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (si, section) in FAQ.iter().enumerate() {
+                    let hits: Vec<(usize, &Faq)> = section
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| {
+                            query.is_empty()
+                                || pick(f.q).to_lowercase().contains(&query)
+                                || pick(f.a).to_lowercase().contains(&query)
+                        })
+                        .collect();
+                    if hits.is_empty() {
+                        continue;
+                    }
+                    any_hit = true;
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(pick(section.title))
+                            .size(17.0)
+                            .strong()
+                            .color(Color32::from_rgb(108, 182, 230)),
+                    );
+                    ui.add_space(2.0);
+                    for (qi, faq) in hits {
+                        // Sprache in der ID, damit der Auf/Zu-Zustand beim Umschalten sauber bleibt;
+                        // Suchtreffer werden automatisch aufgeklappt
+                        let id = ui.make_persistent_id(("help_faq", si, qi, de, !query.is_empty()));
+                        egui::collapsing_header::CollapsingState::load_with_default_open(
+                            ui.ctx(),
+                            id,
+                            !query.is_empty(),
+                        )
+                        .show_header(ui, |ui| {
+                            ui.label(RichText::new(pick(faq.q)).strong());
+                        })
+                        .body(|ui| {
+                            ui.label(
+                                RichText::new(pick(faq.a)).color(Color32::from_rgb(196, 208, 222)),
+                            );
+                            ui.add_space(4.0);
+                        });
+                    }
+                }
+                if !any_hit {
+                    ui.add_space(12.0);
+                    ui.label(t(
+                        "No matching question. Try a different word or report it on GitHub.",
+                        "Keine passende Frage gefunden. Versuche ein anderes Wort oder melde dich auf GitHub.",
+                    ));
+                }
+            });
+    }
+}

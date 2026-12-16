@@ -644,6 +644,8 @@ mod win_impl {
             let supported_bins: Vec<u16> = (1..=max_bin_x.min(max_bin_y)).collect();
             let gain_min = obj.get_i32("GainMin").ok();
             let gain_max = obj.get_i32("GainMax").ok();
+            // ASCOM SensorType: 0 Mono, 1 Farbe (bereits entmosaikt), >= 2 rohes Mosaik (RGGB, CMYG, ...)
+            let is_color = obj.get_i32("SensorType").map(|t| t >= 2).unwrap_or(false);
 
             self.sensor_width = sensor_w;
             self.sensor_height = sensor_h;
@@ -679,6 +681,7 @@ mod win_impl {
                 gain_max,
                 sensor_temp_c,
                 can_pulse_guide,
+                is_color,
             };
             self.info = Some(info.clone());
             Ok(info)

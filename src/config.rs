@@ -17,6 +17,10 @@ pub struct AppConfig {
     pub guiding: GuidingConfig,
     #[serde(default)]
     pub cloud: CloudConfig,
+    /// Willkommens-Tour abgeschlossen. Bestehende Konfigurationen ohne den Schlüssel gelten als
+    /// erledigt (`true`), nur eine frische Installation (`AppConfig::default`) startet die Tour.
+    #[serde(default = "default_true")]
+    pub welcome_done: bool,
 }
 
 fn default_cdn_url() -> String {
@@ -38,9 +42,11 @@ pub struct CloudConfig {
     /// Freiwillige Teilnahme an anonymisierten Stern-Trainingsdaten (Standard: AUS)
     #[serde(default)]
     pub training_opt_in: bool,
-    /// Beim Start automatisch prüfen, ob KI-Modelle fehlen oder Updates vorliegen
-    #[serde(default = "default_true")]
-    pub auto_check_models: bool,
+    /// Beim Start automatisch beim CDN nach neuen Modellen fragen (Opt-In, Standard: AUS).
+    /// Ohne Haken baut Argus nur nach einem Klick eine Verbindung auf. Der frühere Schlüssel
+    /// `auto_check_models` (Standard an, ohne UI) wird bewusst ignoriert.
+    #[serde(default)]
+    pub auto_check_updates: bool,
 }
 
 impl Default for CloudConfig {
@@ -49,7 +55,7 @@ impl Default for CloudConfig {
             model_cdn_url: default_cdn_url(),
             training_upload_url: default_upload_url(),
             training_opt_in: false,
-            auto_check_models: true,
+            auto_check_updates: false,
         }
     }
 }
@@ -165,6 +171,10 @@ pub struct ModelConfig {
     /// Ziel-Sterne pro ONNX-Instanz (0 = automatisch gleichmäßig auf alle Instanzen aufteilen)
     #[serde(default)]
     pub stars_per_instance: usize,
+    /// Vom Nutzer bewusst gewählte ältere Generation (z. B. V4.5 trotz installiertem V4.6):
+    /// dann kein automatisches Anheben auf den Nachfolger beim Start.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 fn default_telescope_type() -> String {
@@ -258,11 +268,12 @@ impl Default for AppConfig {
         Self {
             language: UiLanguage::En,
             model: ModelConfig {
-                active_id: "argus_v4_1_seeing".into(),
+                active_id: "argus_v4_6_pro".into(),
                 frame_budget_ms: 15.0,
                 max_stars: 20,
                 worker_instances: default_worker_instances(),
                 stars_per_instance: 0,
+                pinned: false,
             },
             optics: OpticsConfig {
                 focal_length_mm: 260.0,
@@ -298,6 +309,7 @@ impl Default for AppConfig {
             },
             guiding: GuidingConfig::default(),
             cloud: CloudConfig::default(),
+            welcome_done: false,
         }
     }
 }

@@ -3,5 +3,6 @@
 mod ai_engine;
 mod hardware;
 mod benchmark;
+mod help;
 mod live_view;
 mod pulse_log;

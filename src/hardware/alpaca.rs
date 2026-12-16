@@ -342,6 +342,8 @@ impl CameraBackend for AlpacaCamera {
         let supported_bins: Vec<u16> = (1..=max_bin).collect();
         let gain_min: Option<i32> = self.get_val("gainmin").ok();
         let gain_max: Option<i32> = self.get_val("gainmax").ok();
+        // ASCOM SensorType: 0 Mono, 1 Farbe (bereits entmosaikt), >= 2 rohes Mosaik (RGGB, CMYG, ...)
+        let is_color = self.get_val::<i32>("sensortype").map(|t| t >= 2).unwrap_or(false);
 
         self.sensor_width = sensor_w;
         self.sensor_height = sensor_h;
@@ -373,6 +375,7 @@ impl CameraBackend for AlpacaCamera {
             gain_max,
             sensor_temp_c,
             can_pulse_guide,
+            is_color,
         };
         self.info = Some(info.clone());
         Ok(info)

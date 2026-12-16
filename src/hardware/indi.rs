@@ -1047,6 +1047,8 @@ impl CameraBackend for IndiCamera {
                 .map(|v| v.round() as i32)
         });
         let sensor_temp_c = sess.get_number(&self.device, "CCD_TEMPERATURE", "CCD_TEMPERATURE_VALUE");
+        // INDI-Kameratreiber melden ein Farbfilter-Mosaik ueber die Text-Eigenschaft CCD_CFA
+        let is_color = sess.has_prop(&self.device, "CCD_CFA");
 
         self.sensor_width = max_x;
         self.sensor_height = max_y;
@@ -1069,6 +1071,7 @@ impl CameraBackend for IndiCamera {
             gain_max,
             sensor_temp_c,
             can_pulse_guide: can_st4,
+            is_color,
         };
         self.info = Some(info.clone());
         Ok(info)

@@ -500,6 +500,7 @@ impl CameraBackend for QhyCcdCamera {
             gain_max,
             sensor_temp_c: temp_c,
             can_pulse_guide: has_st4 && sdk.control_guide.is_some(),
+            is_color,
         };
         self.info = Some(info.clone());
         Ok(info)

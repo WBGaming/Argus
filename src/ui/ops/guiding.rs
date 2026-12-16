@@ -478,6 +478,11 @@ impl ArgusApp {
 
     /// Bestimmt den aktuellen Live-Zustand des Argus-Auges (Kopfzeile + Windows-Taskleiste).
     pub(in crate::ui) fn current_eye_mode(&self) -> EyeMode {
+        // 0) Willkommens-Tour: freundlich offenes Auge, das dem Nutzer die Oberfläche zeigt
+        //    (auch wenn bei der Erstinstallation noch "kein Modell" als Fehler ansteht)
+        if self.welcome.active {
+            return EyeMode::Guiding;
+        }
         if self.last_error.is_some() {
             return EyeMode::Error;
         }

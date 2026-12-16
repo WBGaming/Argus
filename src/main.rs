@@ -111,7 +111,12 @@ fn init_data_dir() {
 fn main() -> anyhow::Result<()> {
     init_data_dir();
 
-    let cfg = config::AppConfig::load_or_default("config.toml")?;
+    let first_run = !std::path::Path::new("config.toml").exists();
+    let mut cfg = config::AppConfig::load_or_default("config.toml")?;
+    if first_run {
+        // Erstinstallation: Systemsprache übernehmen (in der Willkommens-Tour änderbar)
+        cfg.language = ui::i18n::detect_system_language();
+    }
     ui::i18n::set_language(cfg.language);
 
     let options = eframe::NativeOptions {

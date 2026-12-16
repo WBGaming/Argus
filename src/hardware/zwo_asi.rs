@@ -593,6 +593,7 @@ impl CameraBackend for ZwoAsiCamera {
             gain_max,
             sensor_temp_c,
             can_pulse_guide: prop.st4_port != 0,
+            is_color: prop.is_color_cam != 0,
         };
         self.info = Some(info.clone());
         Ok(info)

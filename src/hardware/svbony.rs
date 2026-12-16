@@ -556,6 +556,7 @@ impl CameraBackend for SvbonyCamera {
             gain_max,
             sensor_temp_c: temp_c,
             can_pulse_guide: can_st4,
+            is_color: prop.is_color_cam != 0,
         };
         self.info = Some(info.clone());
         Ok(info)

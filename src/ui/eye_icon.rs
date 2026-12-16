@@ -378,6 +378,8 @@ pub struct ArgusEyeController {
     /// Reale Kometen-/Asteroiden-Flugrichtung (normierter Einheitsvektor im Sensor-Bild)
     comet_dir: (f32, f32),
     comet_target_dir: (f32, f32),
+    /// Fester Blickpunkt (SVG-Einheiten relativ zur Mitte), z. B. während der Willkommens-Tour
+    gaze_override: Option<(f32, f32)>,
     clock_s: f32,
     last_tick: Instant,
 
@@ -410,6 +412,7 @@ impl ArgusEyeController {
             gaze_y: 0.0,
             comet_dir: (0.7071, -0.7071),
             comet_target_dir: (0.7071, -0.7071),
+            gaze_override: None,
             clock_s: 0.0,
             last_tick: Instant::now(),
             icon_cache: HashMap::new(),
@@ -431,6 +434,22 @@ impl ArgusEyeController {
         let len = vx.hypot(vy);
         if len > 1e-4 {
             self.comet_target_dir = (vx / len, vy / len);
+        }
+    }
+
+    /// Lässt das Auge auf einen festen Punkt blicken (`None` = normales Blickverhalten).
+    /// `(x, y)` in SVG-Einheiten relativ zur Augenmitte, sinnvoll etwa ±80 / ±36.
+    pub fn set_gaze_override(&mut self, gaze: Option<(f32, f32)>) {
+        self.gaze_override = gaze.map(|(x, y)| (x.clamp(-84.0, 84.0), y.clamp(-34.0, 40.0)));
+    }
+
+    /// Löst ein einzelnes, kurzes Blinzeln aus (ohne Moduswechsel), z. B. als Reaktion auf Klicks.
+    pub fn blink(&mut self) {
+        if self.blink.is_none() && self.lid_open > 0.25 {
+            self.blink = Some(BlinkStage::Closing {
+                elapsed: 0.0,
+                start_lid: self.lid_open,
+            });
         }
     }
 
@@ -560,6 +579,14 @@ impl ArgusEyeController {
         // 5) Blickrichtung (Gaze) animieren: bei Stern-Scan neugierig nach rechts zum Inspektor,
         //    bei Feld-/Kometen-Scan sanft hin und her pendelnd, sonst zentriert eingerastet
         let (target_gx, target_gy) = match self.shown_mode {
+            _ if self.gaze_override.is_some() => {
+                let (gx, gy) = self.gaze_override.unwrap_or_default();
+                // Lebendiges Mikro-Zittern, damit der fixierte Blick nicht starr wirkt
+                (
+                    gx + (self.clock_s * 2.3).sin() * 1.6,
+                    gy + (self.clock_s * 1.7).cos() * 1.2,
+                )
+            }
             EyeMode::Scanning { glance_right: true } => {
                 let micro = (self.clock_s * 2.8).sin() * 5.0;
                 (34.0 + micro, -6.0 + (self.clock_s * 1.9).cos() * 3.0)
@@ -587,6 +614,7 @@ impl ArgusEyeController {
 
         // 6) Repaint anfordern, solange Animation oder aktive Phase läuft
         let animating = self.blink.is_some()
+            || self.gaze_override.is_some()
             || self.palette_t < 1.0
             || (self.lid_open - goal_lid).abs() > 0.005
             || matches!(
