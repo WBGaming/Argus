@@ -14,6 +14,7 @@ mod tabs;
 mod windows;
 
 use crate::calibration::darks::SensorDarkCalibrator;
+use crate::cloud::dataset::{DATASET_DIR, DatasetRecorder, PendingSummary};
 use crate::cloud::{CloudHubState, TrainingCollector, spawn_fetch_manifest};
 use crate::config::AppConfig;
 use crate::control::corrector::{NeuralCorrector, TemporalMode};
@@ -28,7 +29,7 @@ use crate::hardware::alpaca::CameraWorker;
 use crate::hardware::nina_bridge::NinaBridge;
 use crate::hardware::rotator::{RotatorProtocol, RotatorState, RotatorWorker};
 use crate::hardware::telescope::{MountCmd, MountState, MountWorker};
-use crate::orchestrator::fusion::StarOrchestrator;
+use crate::orchestrator::fusion::{GuideMeasurement, StarOrchestrator};
 use crate::ui::eye_icon::ArgusEyeController;
 use crate::ui::graphs::GuidingGraphPanel;
 use crate::ui::i18n::{is_de, t};
@@ -185,6 +186,16 @@ pub struct ArgusApp {
     welcome: WelcomeTour,
     /// Suchfeld im Hilfe-Tab
     help_query: String,
+    /// Datensammel-Modus: aktive Aufnahme (None = aus), Speicherbelegung & ausstehende Daten
+    dataset_recorder: Option<DatasetRecorder>,
+    training_disk_base: u64,
+    training_cap_reached: bool,
+    training_pending: PendingSummary,
+    show_training_prompt: bool,
+    training_pending_at: Instant,
+    training_delete_armed: bool,
+    /// Letzte Guiding-Messung (für die Frame-Annotation im Datensammel-Modus)
+    last_guide_meas: Option<GuideMeasurement>,
 }
 
 impl ArgusApp {
@@ -274,7 +285,11 @@ impl ArgusApp {
         }
         // Bei der Erstinstallation übernimmt die Willkommens-Tour den Hinweis auf den Cloud-Button
         let show_cloud_window = no_models_locally && cfg.welcome_done;
-        let welcome = WelcomeTour::new(!cfg.welcome_done);
+        let show_welcome = !cfg.welcome_done;
+        let welcome = WelcomeTour::new(show_welcome);
+        // Liegen noch Trainingsdaten aus früheren Nächten auf der Platte? Dann beim Start nachfragen.
+        let training_pending =
+            crate::cloud::dataset::scan_pending(std::path::Path::new(DATASET_DIR), None);
 
         let discovery_worker = HardwareDiscoveryWorker::spawn();
         let _ = discovery_worker.tx.send(DiscoveryCmd::ScanAll {
@@ -377,6 +392,14 @@ impl ArgusApp {
             training_collector: TrainingCollector::default(),
             welcome,
             help_query: String::new(),
+            dataset_recorder: None,
+            training_disk_base: 0,
+            training_cap_reached: false,
+            show_training_prompt: training_pending.frames > 0 && !show_welcome,
+            training_pending,
+            training_pending_at: Instant::now(),
+            training_delete_armed: false,
+            last_guide_meas: None,
         }
     }
 
@@ -497,11 +520,18 @@ impl eframe::App for ArgusApp {
         // Argus Cloud Hub Modal (KI-Modell-Downloader & Opt-In Trainingsdaten-Upload)
         self.show_cloud_hub_window(&ctx);
 
+        // Datensammel-Modus: Rückfrage Hochladen / Später / Löschen
+        self.show_training_prompt_window(&ctx);
+
         // Willkommens-Tour als oberste Ebene (abgedunkelter Hintergrund + Erklär-Karte)
         self.show_welcome_tour(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Aufnahme sauber abschließen; die Daten bleiben für die Nachfrage beim nächsten Start liegen
+        if let Some(rec) = self.dataset_recorder.take() {
+            rec.finish();
+        }
         self.phd2_logger.end_session();
         self.save_config();
     }

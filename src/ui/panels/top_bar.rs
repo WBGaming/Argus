@@ -92,6 +92,29 @@ impl ArgusApp {
                 // Nur Fenster öffnen: die Verbindung zum CDN startet erst mit „Jetzt prüfen“
                 self.show_cloud_window = !self.show_cloud_window;
             }
+            if let Some(rec) = self.dataset_recorder.as_ref() {
+                // Blinkender Aufnahme-Punkt, Klick öffnet den Datensammel-Bereich im Cloud-Fenster
+                let blink = (ctx.input(|i| i.time) * 2.0).sin() > -0.3;
+                let col = if self.training_cap_reached {
+                    egui::Color32::from_rgb(235, 203, 139)
+                } else if blink {
+                    egui::Color32::from_rgb(235, 90, 90)
+                } else {
+                    egui::Color32::from_rgb(120, 50, 50)
+                };
+                let rec_txt = format!("● REC {}", rec.frames_total);
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(rec_txt).strong().color(col)).frame(false))
+                    .on_hover_text(t(
+                        "Training data mode is recording (click for details)",
+                        "Datensammel-Modus nimmt auf (Klick für Details)",
+                    ))
+                    .clicked()
+                {
+                    self.show_cloud_window = true;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
             ui.separator();
             ui.label(&self.status_line);
 

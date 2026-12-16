@@ -6,6 +6,7 @@ use crate::hardware::bayer_luma_inplace;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
 use crate::ui::i18n::{is_de, t};
+use crate::ui::ops::FramePrep;
 use crate::vision::detector::detect_stars;
 use eframe::egui;
 use std::time::Instant;
@@ -155,10 +156,13 @@ impl ArgusApp {
                         continue;
                     }
 
+                    let mut prep = FramePrep::default();
                     if self.dark_cal.has_profile() && self.dark_cal.enabled {
                         self.dark_cal.apply(&mut frame);
+                        prep.dark_calibrated = true;
                     } else if self.hotpixel_clean_enabled && !self.wizard.is_scanning_hotpixels() {
                         self.wizard.clean_hot_pixels(&mut frame);
+                        prep.hotpixel_cleaned = true;
                     }
 
                     // Farbkamera (rohes Bayer-Mosaik, Bin 1): farbneutrale 3x3-Binomial-Luminanz nach der
@@ -170,6 +174,7 @@ impl ArgusApp {
                         .is_some_and(|i| i.is_color && i.bin_x == 1 && i.bin_y == 1)
                     {
                         bayer_luma_inplace(&mut frame);
+                        prep.bayer_luma = true;
                     }
 
                     if self.wizard.is_running() && !self.mount_state.slewing {
@@ -203,6 +208,9 @@ impl ArgusApp {
                     } else {
                         self.detect_stars_without_guiding(&frame);
                     }
+
+                    // Datensammel-Modus: alle Sterne dieses Frames + Annotation auf die Platte
+                    self.record_training_frame(&frame, prep);
 
                     self.update_frame_overlays(ctx, &frame);
                 }

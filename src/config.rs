@@ -47,6 +47,20 @@ pub struct CloudConfig {
     /// `auto_check_models` (Standard an, ohne UI) wird bewusst ignoriert.
     #[serde(default)]
     pub auto_check_updates: bool,
+    /// Datensammel-Modus: maximale Sterne pro Frame (je 2 KiB Patch)
+    #[serde(default = "default_training_max_stars")]
+    pub training_max_stars: usize,
+    /// Datensammel-Modus: Obergrenze für lokal gespeicherte Daten (GB), danach pausiert die Aufnahme
+    #[serde(default = "default_training_disk_cap_gb")]
+    pub training_disk_cap_gb: f64,
+}
+
+fn default_training_max_stars() -> usize {
+    24
+}
+
+fn default_training_disk_cap_gb() -> f64 {
+    20.0
 }
 
 impl Default for CloudConfig {
@@ -56,6 +70,8 @@ impl Default for CloudConfig {
             training_upload_url: default_upload_url(),
             training_opt_in: false,
             auto_check_updates: false,
+            training_max_stars: default_training_max_stars(),
+            training_disk_cap_gb: default_training_disk_cap_gb(),
         }
     }
 }
@@ -193,6 +209,12 @@ pub struct OpticsConfig {
     pub telescope_type: String,
     #[serde(default = "default_filter_type")]
     pub filter_type: String,
+    /// Öffnung der Optik vor der Guide-Kamera in mm (0 = unbekannt; beim OAG die Hauptoptik)
+    #[serde(default)]
+    pub aperture_mm: f64,
+    /// Bauart der Optik vor der Guide-Kamera: refractor | newton | sct | rc | mak | other ("" = unbekannt)
+    #[serde(default)]
+    pub optical_design: String,
 }
 
 fn default_mount_driver() -> String {
@@ -280,6 +302,8 @@ impl Default for AppConfig {
                 pixel_size_um: 2.9,
                 telescope_type: default_telescope_type(),
                 filter_type: default_filter_type(),
+                aperture_mm: 0.0,
+                optical_design: String::new(),
             },
             hardware: HardwareConfig {
                 camera_driver: "alpaca".into(),

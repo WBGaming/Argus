@@ -43,6 +43,7 @@ impl ArgusApp {
                 "OAG (Off-Axis)",
             );
         });
+        self.show_optics_detail_controls(ui);
         ui.horizontal(|ui| {
             ui.label("Filter:");
             ui.selectable_value(

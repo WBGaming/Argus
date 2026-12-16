@@ -418,6 +418,7 @@ impl ArgusApp {
             plate_scale,
             meas.used_slots,
         );
+        self.last_guide_meas = Some(meas);
         self.graph_panel.push(meas);
     }
 

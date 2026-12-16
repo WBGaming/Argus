@@ -18,6 +18,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+pub mod dataset;
+
 pub const DEFAULT_MODEL_CDN_URL: &str = "https://models.argusguiding.com";
 pub const DEFAULT_TRAINING_UPLOAD_URL: &str = "https://upload.argusguiding.com/submit";
 

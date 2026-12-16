@@ -26,6 +26,7 @@ impl ArgusApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
+            .vscroll(true)
             .default_width(640.0)
             .show(ctx, |ui| {
                 // --- Sektion 1: KI-Modell-CDN ---
@@ -312,6 +313,13 @@ impl ArgusApp {
                         self.training_collector.clear();
                     }
                 });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                // --- Sektion 3: Datensammel-Modus (alle Sterne, jedes Bild, volle Annotation) ---
+                self.show_training_mode_section(ui, snapshot.is_uploading_training, snapshot.progress);
             });
 
         self.show_cloud_window = open;
