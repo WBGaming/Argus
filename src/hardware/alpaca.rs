@@ -97,7 +97,7 @@ pub fn discover_alpaca_devices(
     {
         Ok(c) => c,
         Err(e) => {
-            notes.push(format!("Alpaca HTTP-Client Fehler: {e}"));
+            notes.push(format!("{}: {e}", crate::ui::i18n::t("Alpaca HTTP client error", "Alpaca HTTP-Client Fehler")));
             return (Vec::new(), Vec::new(), notes);
         }
     };
@@ -138,20 +138,28 @@ pub fn discover_alpaca_devices(
                         continue;
                     }
                 }
-                // Fallback fÃ¼r simple Alpaca-Server (wie Argus Arena), die /management nicht implementieren
+                // Fallback für simple Alpaca-Server (wie Argus Arena), die /management nicht implementieren
                 probe_direct_alpaca_slots(&client, &base_url, &mut cameras, &mut mounts);
             }
             Err(_) => {
-                // Server nicht erreichbar â€” still Ã¼berspringen
+                // Server nicht erreichbar — still überspringen
             }
         }
     }
 
-    notes.push(format!(
-        "ASCOM Alpaca: {} Kamera(s), {} Montierung(en) gefunden",
-        cameras.len(),
-        mounts.len()
-    ));
+    notes.push(if crate::ui::i18n::is_de() {
+        format!(
+            "ASCOM Alpaca: {} Kamera(s), {} Montierung(en) gefunden",
+            cameras.len(),
+            mounts.len()
+        )
+    } else {
+        format!(
+            "ASCOM Alpaca: {} camera(s), {} mount(s) found",
+            cameras.len(),
+            mounts.len()
+        )
+    });
 
     (cameras, mounts, notes)
 }
@@ -203,7 +211,7 @@ fn probe_direct_alpaca_slots(
 }
 
 // ==============================================================================
-// ASCOM ALPACA CAMERA BACKEND (VOLLSTÃ„NDIGE SPEC: IMAGEBYTES + JSON FALLBACK)
+// ASCOM ALPACA CAMERA BACKEND (VOLLSTÄNDIGE SPEC: IMAGEBYTES + JSON FALLBACK)
 // ==============================================================================
 
 pub struct AlpacaCamera {
@@ -264,7 +272,7 @@ impl AlpacaCamera {
             .send()
             .with_context(|| format!("GET {url} fehlgeschlagen"))?
             .json()
-            .with_context(|| format!("UngÃ¼ltiges JSON von {url}"))?;
+            .with_context(|| format!("Ungültiges JSON von {url}"))?;
 
         if resp.error_number != 0 {
             return Err(anyhow!(
@@ -361,6 +369,8 @@ impl CameraBackend for AlpacaCamera {
         }
         let gain: Option<i32> = self.get_val("gain").ok();
         let sensor_temp_c: Option<f64> = self.get_val("ccdtemperature").ok();
+        let e_per_adu: Option<f32> =
+            self.get_val::<f64>("electronsperadu").ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32);
 
         let info = CameraInfo {
             name,
@@ -378,6 +388,9 @@ impl CameraBackend for AlpacaCamera {
             sensor_temp_c,
             can_pulse_guide,
             is_color,
+            adc_bits: None,
+            e_per_adu,
+            e_per_adu_note: if e_per_adu.is_some() { "alpaca: ElectronsPerADU at connect" } else { "" },
         };
         self.info = Some(info.clone());
         Ok(info)
@@ -450,7 +463,7 @@ impl CameraBackend for AlpacaCamera {
         t
     }
 
-    /// Belichtet ein Einzelbild und lÃ¤dt es binÃ¤r per ImageBytes (oder JSON-Fallback).
+    /// Belichtet ein Einzelbild und lädt es binär per ImageBytes (oder JSON-Fallback).
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
         self.put_form(
             "startexposure",
@@ -543,7 +556,7 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     };
 
     if width == 0 || height == 0 || data_start > buf.len() {
-        return Err(anyhow!("UngÃ¼ltige Bilddimensionen: {width}x{height}"));
+        return Err(anyhow!("Ungültige Bilddimensionen: {width}x{height}"));
     }
 
     let raw = &buf[data_start..];
@@ -554,7 +567,7 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
         3 => 8,         // Double
         other => {
             return Err(anyhow!(
-                "Nicht unterstÃ¼tzter TransmissionElementType: {other}"
+                "Nicht unterstützter TransmissionElementType: {other}"
             ));
         }
     };
@@ -563,7 +576,7 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     let required = n_px * planes * elem_size;
     if raw.len() < required {
         return Err(anyhow!(
-            "ImageBytes-Payload unvollstÃ¤ndig ({} < {} Bytes)",
+            "ImageBytes-Payload unvollständig ({} < {} Bytes)",
             raw.len(),
             required
         ));
@@ -593,7 +606,7 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
             }
         }
     } else {
-        // Rank 3 (OSC-Farbkamera): KanÃ¤le zu Luminanz mitteln
+        // Rank 3 (OSC-Farbkamera): Kanäle zu Luminanz mitteln
         for x in 0..width {
             for y in 0..height {
                 let base = (x * height + y) * planes;
@@ -610,11 +623,11 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     Ok((width, height, out))
 }
 
-/// JSON-Fallback fÃ¼r Alpaca-Server, die `application/imagebytes` nicht unterstÃ¼tzen.
+/// JSON-Fallback für Alpaca-Server, die `application/imagebytes` nicht unterstützen.
 /// Erwartet `{"Value": [[...]], "ErrorNumber": 0, ...}` im Alpaca-Spaltenlayout `[x][y]` (oder `[x][y][c]`).
 pub fn decode_image_json(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     let v: serde_json::Value =
-        serde_json::from_slice(buf).context("UngÃ¼ltige JSON-Antwort von imagearray")?;
+        serde_json::from_slice(buf).context("Ungültige JSON-Antwort von imagearray")?;
     let err_num = v.get("ErrorNumber").and_then(|e| e.as_i64()).unwrap_or(0);
     if err_num != 0 {
         let msg = v
@@ -633,7 +646,7 @@ pub fn decode_image_json(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     }
     let height = cols[0].as_array().map(|a| a.len()).unwrap_or(0);
     if height == 0 {
-        return Err(anyhow!("UngÃ¼ltige imagearray-HÃ¶he"));
+        return Err(anyhow!("Ungültige imagearray-Höhe"));
     }
 
     let mut out = vec![0u16; width * height];
@@ -665,7 +678,7 @@ pub fn decode_image_json(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
 }
 
 // ==============================================================================
-// UNIVERSELLER HINTERGRUND-WORKER FÃœR ALPACA, ASCOM COM UND INDI KAMERAS
+// UNIVERSELLER HINTERGRUND-WORKER FÜR ALPACA, ASCOM COM UND INDI KAMERAS
 // ==============================================================================
 
 pub enum CameraCmd {
@@ -737,7 +750,7 @@ impl CameraWorker {
         let dropped_bg = Arc::clone(&dropped_frames);
 
         thread::spawn(move || {
-            // STA-COM-Initialisierung auf Windows fÃ¼r ASCOM COM Kameras (ZWO, QHY, Simulator, etc.)
+            // STA-COM-Initialisierung auf Windows für ASCOM COM Kameras (ZWO, QHY, Simulator, etc.)
             let _com_guard = crate::hardware::ascom_com::ComStaGuard::init();
 
             let mut cam: Option<Box<dyn CameraBackend>> = None;
@@ -903,7 +916,7 @@ impl CameraWorker {
                                     let _ = ev_tx.send(CameraEvent::Frame(frame));
                                 }
                                 // Kurzes Zeitfenster (max. 40 ms), damit ONNX + Kalman ihren
-                                // PulseGuide-Befehl noch VOR der nÃ¤chsten Belichtung absetzen kÃ¶nnen
+                                // PulseGuide-Befehl noch VOR der nächsten Belichtung absetzen können
                                 if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(40)) {
                                     handle_cmd(cmd, &mut cam, &mut looping, &mut exposure_s);
                                 }

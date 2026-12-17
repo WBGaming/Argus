@@ -56,6 +56,11 @@ impl ArgusApp {
                 "uvir".into(),
                 t("UV/IR-Cut Broadband", "UV/IR-Cut Breitband"),
             );
+            ui.selectable_value(
+                &mut self.cfg.optics.filter_type,
+                "none".into(),
+                t("No filter", "Kein Filter"),
+            );
         });
         ui.add(
             egui::Slider::new(&mut self.controller.params.guide_rate_arcsec_s, 1.5..=15.0)

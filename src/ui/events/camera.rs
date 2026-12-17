@@ -98,27 +98,15 @@ impl ArgusApp {
                         self.gain_input = g;
                         self.cfg.hardware.camera_gain = Some(g);
                     }
-                    let loaded_dark = self.dark_cal.try_load_for_exposure(
-                        "mounts",
-                        info.width,
-                        info.height,
-                        self.exposure_s,
-                    );
-                    if loaded_dark {
-                        self.sync_dark_hotpixels_to_map();
-                    }
+                    // Passendes Dark wählt das erste Bild (Bildgröße, Gain, Belichtung).
+                    self.dark_checked_key = None;
                     self.status_line = format!(
-                        "{}: {} ({}×{}, {}){}",
+                        "{}: {} ({}×{}, {})",
                         t("Connected", "Verbunden"),
                         info.name,
                         info.width,
                         info.height,
                         info.driver_label,
-                        if loaded_dark {
-                            t(" | Master Dark + BPM loaded", " | Master-Dark + BPM geladen")
-                        } else {
-                            ""
-                        }
                     );
                     self.cam_info = Some(info);
                     self.last_error = None;
@@ -132,14 +120,7 @@ impl ArgusApp {
                         self.gain_input = g;
                         self.cfg.hardware.camera_gain = Some(g);
                     }
-                    if self.dark_cal.try_load_for_exposure(
-                        "mounts",
-                        info.width,
-                        info.height,
-                        self.exposure_s,
-                    ) {
-                        self.sync_dark_hotpixels_to_map();
-                    }
+                    self.dark_checked_key = None;
                     self.status_line = if is_de() {
                         format!("Kamera aktualisiert: {}×{} (Bin {}×{})", info.width, info.height, info.bin_x, info.bin_y)
                     } else {
@@ -184,7 +165,8 @@ impl ArgusApp {
                     }
 
                     let mut prep = FramePrep::default();
-                    if self.dark_cal.has_profile() && self.dark_cal.enabled {
+                    self.check_dark_for_frame(&frame);
+                    if self.dark_cal.applies_to(frame.width, frame.height) {
                         self.dark_cal.apply(&mut frame);
                         prep.dark_calibrated = true;
                     } else if self.hotpixel_clean_enabled && !self.wizard.is_scanning_hotpixels() {

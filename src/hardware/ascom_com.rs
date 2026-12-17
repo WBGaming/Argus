@@ -665,6 +665,11 @@ mod win_impl {
             }
             let gain = obj_ref.get_i32("Gain").ok();
             let sensor_temp_c = obj_ref.get_f64("CCDTemperature").ok();
+            let e_per_adu = obj_ref
+                .get_f64("ElectronsPerADU")
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| v as f32);
 
             let info = CameraInfo {
                 name,
@@ -682,6 +687,9 @@ mod win_impl {
                 sensor_temp_c,
                 can_pulse_guide,
                 is_color,
+                adc_bits: None,
+                e_per_adu,
+                e_per_adu_note: if e_per_adu.is_some() { "ascom: ElectronsPerADU at connect" } else { "" },
             };
             self.info = Some(info.clone());
             Ok(info)

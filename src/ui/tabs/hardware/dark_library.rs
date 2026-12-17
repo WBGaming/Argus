@@ -1,7 +1,6 @@
 //! Hardware-Tab, Abschnitt "Multi-Exposure Dark Library" (innerhalb der Kamera-Gruppe).
 
 use crate::calibration::darks::{DarkCaptureMethod, build_exposure_schedule};
-use crate::hardware::alpaca::CameraCmd;
 use crate::ui::ArgusApp;
 use crate::ui::i18n::{is_de, t};
 use eframe::egui;
@@ -46,6 +45,53 @@ impl ArgusApp {
                 egui::DragValue::new(&mut self.dark_target_frames).range(6..=80),
             );
         });
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!self.dark_cal.is_scanning(), |ui| {
+                ui.label(t("Gains:", "Gains:"));
+                let cur = self.cam_info.as_ref().and_then(|i| i.gain);
+                let hint = match cur {
+                    Some(g) if is_de() => format!("leer = aktueller Gain ({g})"),
+                    Some(g) => format!("empty = current gain ({g})"),
+                    None => t("empty = current gain", "leer = aktueller Gain").to_string(),
+                };
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.dark_gains_text)
+                        .hint_text(hint)
+                        .desired_width(140.0),
+                );
+                if resp.changed() {
+                    self.cfg.hardware.dark_gains = parse_gain_list(&self.dark_gains_text);
+                }
+                if let Some(g) = cur {
+                    if !self.cfg.hardware.dark_gains.contains(&g)
+                        && ui.small_button(format!("+ {g}")).on_hover_text(t("Add current gain", "Aktuellen Gain hinzufügen")).clicked()
+                    {
+                        self.cfg.hardware.dark_gains.push(g);
+                        self.cfg.hardware.dark_gains.sort_unstable();
+                        self.dark_gains_text = self
+                            .cfg
+                            .hardware
+                            .dark_gains
+                            .iter()
+                            .map(|g| g.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                    }
+                }
+                ui.separator();
+                ui.label(t("Gain tolerance ±", "Gain-Toleranz ±"));
+                if ui
+                    .add(egui::DragValue::new(&mut self.cfg.hardware.dark_gain_tolerance).range(0..=500))
+                    .on_hover_text(t(
+                        "Darks within this gain difference are used without asking. For ZWO cameras 50 gain units are 5 dB, the dark signal differs by a factor of about 1.8.",
+                        "Darks innerhalb dieser Gain-Abweichung werden ohne Nachfrage verwendet. Bei ZWO-Kameras sind 50 Gain-Einheiten 5 dB, das Dunkelsignal weicht dann um etwa Faktor 1,8 ab.",
+                    ))
+                    .changed()
+                {
+                    self.dark_checked_key = None;
+                }
+            });
+        });
         if self.dark_multi_mode {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.dark_cal.is_scanning(), |ui| {
@@ -77,10 +123,15 @@ impl ArgusApp {
             );
             let sched_str: Vec<String> =
                 preview.iter().map(|e| format!("{e:.2}s")).collect();
+            let n_gains = self.dark_scan_gains().len().max(1);
             ui.small(format!(
-                "{}: {}",
+                "{}: {}  ({} × {} Gain, {} {})",
                 t("Planned exposure tiers", "Geplante Belichtungsstufen"),
-                sched_str.join("  →  ")
+                sched_str.join("  →  "),
+                preview.len(),
+                n_gains,
+                t("approx.", "ca."),
+                self.dark_scan_duration_label(&preview, n_gains)
             ));
         }
 
@@ -99,20 +150,25 @@ impl ArgusApp {
                 }
             } else if ui.button(t("⏹ Abort Dark Capture", "⏹ Dunkelbild-Aufnahme abbrechen")).clicked() {
                 self.dark_cal.abort_scan();
-                self.exposure_s = self.dark_prev_exposure_s;
-                let _ = self.cam_worker.tx.send(CameraCmd::SetLooping {
-                    active: true,
-                    exposure_s: self.exposure_s,
-                });
+                self.restore_after_dark_scan();
             }
-            if self.dark_cal.has_profile() {
-                ui.checkbox(&mut self.dark_cal.enabled, t("Master Dark / BPM enabled", "Master-Dark / BPM aktiv"));
+            if !self.dark_cal.library_entries.is_empty()
+                && ui
+                    .checkbox(&mut self.dark_cal.enabled, t("Master Dark / BPM enabled", "Master-Dark / BPM aktiv"))
+                    .changed()
+            {
+                self.dark_checked_key = None;
             }
         });
 
         if self.dark_cal.is_scanning() {
             let (got, tot) = self.dark_cal.progress();
             let (s_idx, s_tot, s_exp) = self.dark_cal.sequence_progress();
+            let gain_tag = self
+                .dark_cal
+                .current_step_gain()
+                .map(|g| format!(" · Gain {g}"))
+                .unwrap_or_default();
             let step_frac = (got as f32 / tot as f32).clamp(0.0, 1.0);
             let total_frac = (((s_idx.saturating_sub(1)) as f32 + step_frac) / s_tot as f32)
                 .clamp(0.0, 1.0);
@@ -120,9 +176,9 @@ impl ArgusApp {
                 ui.add(
                     egui::ProgressBar::new(total_frac)
                         .text(if is_de() {
-                            format!("📚 Gesamt-Bibliothek: Stufe {s_idx}/{s_tot} ({s_exp:.2}s) — {:.0}%", total_frac * 100.0)
+                            format!("📚 Gesamt-Bibliothek: Stufe {s_idx}/{s_tot} ({s_exp:.2}s{gain_tag}) — {:.0}%", total_frac * 100.0)
                         } else {
-                            format!("📚 Full Library: Tier {s_idx}/{s_tot} ({s_exp:.2}s) — {:.0}%", total_frac * 100.0)
+                            format!("📚 Full Library: Tier {s_idx}/{s_tot} ({s_exp:.2}s{gain_tag}) — {:.0}%", total_frac * 100.0)
                         })
                         .animate(true),
                 );
@@ -137,10 +193,29 @@ impl ArgusApp {
                     .animate(true),
             );
         } else if let Some(ref prof) = self.dark_cal.profile {
+            let gain_txt = prof
+                .gain
+                .map(|g| format!("Gain {g}"))
+                .unwrap_or_else(|| t("gain unknown", "Gain unbekannt").into());
+            let derived_txt = match prof.derived {
+                Some(d) if is_de() => format!(
+                    " | aus Bin-1-Dark umgerechnet ({}×{}, {})",
+                    d.factor,
+                    d.factor,
+                    if d.summed { "summiert" } else { "gemittelt" }
+                ),
+                Some(d) => format!(
+                    " | converted from finer dark ({}×{}, {})",
+                    d.factor,
+                    d.factor,
+                    if d.summed { "summed" } else { "averaged" }
+                ),
+                None => String::new(),
+            };
             ui.colored_label(
                 egui::Color32::from_rgb(163, 190, 140),
                 format!(
-                    "✔ {}: {:.2}s [{}] ({}×{}, {} fr.) | Bias {:.1} | σ {:.2} ADU | {} HP | {} RTS",
+                    "✔ {}: {gain_txt} · {:.2}s [{}] ({}×{}, {} fr.) | Bias {:.1} | σ {:.2} ADU | {} HP | {} RTS{derived_txt}",
                     t("Active", "Aktiv"),
                     prof.exposure_ms as f64 / 1000.0,
                     prof.method.short_label(),
@@ -157,13 +232,15 @@ impl ArgusApp {
 
         if !self.dark_cal.library_entries.is_empty() {
             ui.add_space(4.0);
-            let active_exp_ms = self.dark_cal.profile.as_ref().map(|p| p.exposure_ms);
+            let active = self.dark_active_path.clone();
             let entries = self.dark_cal.library_entries.clone();
-            let mut to_delete: Option<(std::path::PathBuf, usize, usize)> = None;
+            let mut to_delete: Option<std::path::PathBuf> = None;
             egui::Grid::new("dark_lib_grid")
                 .striped(true)
                 .spacing([12.0, 2.0])
                 .show(ui, |ui| {
+                    ui.small(t("Size", "Größe"));
+                    ui.small("Gain");
                     ui.small(t("Exposure", "Belichtung"));
                     ui.small(t("Method", "Methode"));
                     ui.small(t("Frames", "Bilder"));
@@ -172,20 +249,20 @@ impl ArgusApp {
                     ui.small("");
                     ui.end_row();
                     for ent in &entries {
-                        let is_active = active_exp_ms == Some(ent.exposure_ms);
-                        let exp_lbl = format!(
-                            "{}{:.2}s",
+                        let is_active = active.as_deref() == Some(ent.path.as_path());
+                        let size_lbl = format!(
+                            "{}{}×{}",
                             if is_active { "▶ " } else { "" },
-                            ent.exposure_ms as f64 / 1000.0
+                            ent.width,
+                            ent.height
                         );
                         if is_active {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(163, 190, 140),
-                                exp_lbl,
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(163, 190, 140), size_lbl);
                         } else {
-                            ui.small(exp_lbl);
+                            ui.small(size_lbl);
                         }
+                        ui.small(ent.gain.map(|g| g.to_string()).unwrap_or_else(|| "?".into()));
+                        ui.small(format!("{:.2}s", ent.exposure_ms as f64 / 1000.0));
                         ui.small(ent.method.short_label());
                         ui.small(format!("{}", ent.frames_used));
                         ui.small(format!("{:.2}", ent.read_noise_adu));
@@ -196,15 +273,57 @@ impl ArgusApp {
                             ent.rts_pixel_count
                         ));
                         if ui.small_button("🗑").clicked() {
-                            to_delete = Some((ent.path.clone(), ent.width, ent.height));
+                            to_delete = Some(ent.path.clone());
                         }
                         ui.end_row();
                     }
                 });
-            if let Some((path, w, h)) = to_delete {
-                self.dark_cal.delete_library_entry("mounts", &path, w, h);
-                self.sync_dark_hotpixels_to_map();
+            if entries.iter().any(|e| e.gain.is_none()) {
+                ui.small(t(
+                    "? = recorded before Argus stored the gain. Such darks count as matching any gain.",
+                    "? = aufgenommen, bevor Argus den Gain gespeichert hat. Solche Darks gelten für jeden Gain als passend.",
+                ));
+            }
+            if let Some(path) = to_delete {
+                self.dark_cal.delete_library_entry("mounts", &path);
+                self.dark_active_path = None;
+                self.dark_checked_key = None;
             }
         }
     }
+
+    /// Gains der geplanten Dark-Aufnahme (leer = aktueller Kamera-Gain).
+    pub(in crate::ui) fn dark_scan_gains(&self) -> Vec<i32> {
+        let mut g = self.cfg.hardware.dark_gains.clone();
+        g.sort_unstable();
+        g.dedup();
+        g
+    }
+
+    /// Geschätzte Dauer der Dark-Aufnahme, z. B. "4 min".
+    pub(in crate::ui) fn dark_scan_duration_label(&self, exposures_s: &[f64], n_gains: usize) -> String {
+        // pro Stufe: Bilder + verworfene Übergangsbilder, plus ~0,3 s Auslesen je Bild
+        let per_gain: f64 = exposures_s
+            .iter()
+            .map(|e| (self.dark_target_frames as f64 + 2.0) * (e + 0.3))
+            .sum();
+        let secs = per_gain * n_gains as f64;
+        if secs < 90.0 {
+            format!("{secs:.0} s")
+        } else {
+            format!("{:.0} min", secs / 60.0)
+        }
+    }
+}
+
+/// "100, 200 300" -> [100, 200, 300] (Komma, Semikolon oder Leerzeichen als Trenner).
+fn parse_gain_list(text: &str) -> Vec<i32> {
+    let mut v: Vec<i32> = text
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter_map(|p| p.trim().parse().ok())
+        .filter(|g: &i32| *g >= 0)
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }

@@ -1103,9 +1103,11 @@ impl AdaptivePpec {
         let emp = model.empirical_table.is_some();
         self.apply_refined_model(model, false);
         Some(format!(
-            "Dauer-Kalibrierer #{}: {:.1}m Basis | {:.2}s (±{:.2}\") & {:.0}s (±{:.2}\"){}",
+            "{} #{}: {:.1}m {} | {:.2}s (±{:.2}\") & {:.0}s (±{:.2}\"){}",
+            crate::ui::i18n::t("Background calibrator", "Dauer-Kalibrierer"),
             self.refinement_count,
             span_m,
+            crate::ui::i18n::t("baseline", "Basis"),
             self.fast_period_s,
             self.fast_amplitude_arcsec(),
             self.slow_period_s,

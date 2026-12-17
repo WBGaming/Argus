@@ -1,13 +1,14 @@
 //! Guiding-Hilfen: Config speichern, Regler-Reset, Auto-Exposure, Sky-Scanner, Pulse-Versand,
 //! Dark-Sync, PHD2-Log-Session, Assistenten-Ergebnisse, Augen-Modus.
 
+use crate::control::focal_check::{FocalAxis, check_focal_length};
 use crate::control::guidelog::GuideLogHeader;
 use crate::hardware::{CameraFrame, MountProtocol};
 use crate::hardware::alpaca::CameraCmd;
 use crate::hardware::telescope::MountCmd;
 use crate::ui::{ActiveTab, ArgusApp, PulseLogEntry};
 use crate::ui::eye_icon::EyeMode;
-use crate::ui::helpers::{format_clock_hms, format_pulse_dir, select_auto_exposure_step};
+use crate::ui::helpers::{append_session_log, format_clock_hms, format_pulse_dir, select_auto_exposure_step};
 use crate::ui::i18n::{is_de, t};
 use crate::ui::star_tracking::{CometPhase, SkyObjectTrack, fit_linear_velocity_2d};
 use crate::ui::wizard::WizardPhase;
@@ -50,6 +51,7 @@ impl ArgusApp {
         self.last_ppec_ff_arcsec = 0.0;
         self.sky_tracks.clear();
         self.diag_dumped_for_current_loss = false;
+        self.calib_health.reset();
     }
 
     /// Fast-Track Auto-Exposure mit Hysterese & automatischem Dark-Library-Snap.
@@ -86,12 +88,7 @@ impl ArgusApp {
         let med_stars = cnts[cnts.len() / 2];
         let med_snr = s_vals[s_vals.len() / 2];
 
-        let dark_exps: Vec<f64> = self
-            .dark_cal
-            .library_entries
-            .iter()
-            .map(|e| e.exposure_ms as f64 / 1000.0)
-            .collect();
+        let dark_exps = self.usable_dark_exposures();
 
         if let Some((next_s, snapped_dark)) = select_auto_exposure_step(
             self.exposure_s,
@@ -376,16 +373,9 @@ impl ArgusApp {
         }
     }
 
+    /// Nach Belichtungswechsel: beim nächsten Bild das passende Dark neu wählen.
     pub(in crate::ui) fn sync_dark_for_current_exposure(&mut self) {
-        if let Some(ref info) = self.cam_info {
-            let (w, h) = (info.width, info.height);
-            if self
-                .dark_cal
-                .try_load_for_exposure("mounts", w, h, self.exposure_s)
-            {
-                self.sync_dark_hotpixels_to_map();
-            }
-        }
+        self.dark_checked_key = None;
     }
 
     pub(in crate::ui) fn begin_phd2_log_session(&mut self) {
@@ -444,6 +434,8 @@ impl ArgusApp {
         self.controller.seed_pa_drift(rep.dec_drift_arcsec_min);
         self.calib_matrix = rep.matrix;
         self.calib_matrix.cal_rotator_deg = self.current_rotator_deg();
+        self.calib_health.clear_warning();
+        self.run_focal_check(&rep);
 
         self.ppec
             .set_periods(rep.fast_pe_period_s, rep.slow_pe_period_s);
@@ -474,6 +466,65 @@ impl ArgusApp {
             )
         };
         self.active_tab = ActiveTab::LiveViewport;
+    }
+
+    /// Vergleicht die eingetragene Brennweite mit der aus der Kalibrierung gemessenen
+    /// (Guide-Rate laut Montierung gegen Sterngeschwindigkeit in Pixeln).
+    fn run_focal_check(&mut self, rep: &crate::ui::wizard::CalibrationReport) {
+        let positive = |v: f64| (v > 0.0).then_some(v);
+        let check = check_focal_length(
+            positive(rep.cal_ra_px_per_s),
+            positive(rep.cal_dec_px_per_s),
+            rep.matrix.cal_dec_deg,
+            self.mount_state.guide_rate_ra_as_s,
+            self.mount_state.guide_rate_dec_as_s,
+            self.cfg.optics.pixel_size_um,
+            self.cfg.optics.focal_length_mm,
+        );
+        let Some(c) = check else {
+            self.focal_warning = None;
+            append_session_log(
+                "INFO",
+                "Focal length check not possible (mount reports no guide rate, or too little star motion).",
+            );
+            return;
+        };
+        let axis = match c.axis {
+            FocalAxis::Ra => "RA".to_string(),
+            FocalAxis::Dec => "DEC".to_string(),
+            FocalAxis::Both => format!(
+                "RA {:.0} mm, DEC {:.0} mm",
+                c.ra_mm.unwrap_or(0.0),
+                c.dec_mm.unwrap_or(0.0)
+            ),
+        };
+        append_session_log(
+            if c.is_significant() { "WARN" } else { "INFO" },
+            &format!(
+                "Focal length check ({axis}): measured {:.0} mm, configured {:.0} mm, deviation {:+.1} %",
+                c.measured_mm,
+                c.configured_mm,
+                c.deviation() * 100.0
+            ),
+        );
+        self.focal_warning = c.is_significant().then_some(c);
+    }
+
+    /// Übernimmt die gemessene Brennweite. Die gemessene Guide-Rate wurde mit dem alten Maßstab in
+    /// Bogensekunden umgerechnet und wird mitskaliert, damit die Pulslängen unverändert stimmen.
+    pub(in crate::ui) fn apply_measured_focal_length(&mut self) {
+        let Some(c) = self.focal_warning.take() else { return };
+        let old = self.cfg.optics.focal_length_mm.max(1.0);
+        let new = c.measured_mm.round().max(1.0);
+        self.cfg.optics.focal_length_mm = new;
+        self.controller.params.guide_rate_arcsec_s *= old / new;
+        self.save_config();
+        append_session_log("INFO", &format!("Brennweite übernommen: {old:.0} mm -> {new:.0} mm"));
+        self.status_line = if is_de() {
+            format!("Brennweite auf {new:.0} mm gesetzt. Für exakte PPEC-Werte neu kalibrieren.")
+        } else {
+            format!("Focal length set to {new:.0} mm. Recalibrate for exact PPEC values.")
+        };
     }
 
     /// Bestimmt den aktuellen Live-Zustand des Argus-Auges (Kopfzeile + Windows-Taskleiste).

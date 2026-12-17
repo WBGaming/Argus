@@ -4,7 +4,8 @@ use crate::control::corrector::TemporalMode;
 use crate::control::kalman::DecGuideMode;
 use crate::control::ppec::PostSlewPeMode;
 use crate::hardware::MountProtocol;
-use crate::ui::ArgusApp;
+use crate::ui::events::guiding_step::calib_warning_text;
+use crate::ui::{ActiveTab, ArgusApp};
 use crate::ui::i18n::{is_de, t};
 use eframe::egui;
 
@@ -230,6 +231,62 @@ impl ArgusApp {
             hp_label,
             self.orchestrator.banned_objects.len()
         ));
+
+        if let Some(msg) = self.dark_missing_warning.clone() {
+            ui.colored_label(egui::Color32::from_rgb(235, 203, 139), format!("⚠ {msg}"));
+            if ui.small_button(t("Open dark library", "Dark-Library öffnen")).clicked() {
+                self.active_tab = ActiveTab::Hardware;
+            }
+        }
+
+        if let Some(w) = self.calib_health.warning() {
+            ui.colored_label(
+                egui::Color32::from_rgb(235, 203, 139),
+                format!("⚠ {}", calib_warning_text(w)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(t("Open calibration", "Kalibrierung öffnen")).clicked() {
+                    self.active_tab = ActiveTab::Wizard;
+                }
+                if ui.small_button(t("✖ Dismiss", "✖ Quittieren")).clicked() {
+                    self.calib_health.clear_warning();
+                }
+            });
+        }
+
+        if let Some(c) = self.focal_warning {
+            ui.colored_label(
+                egui::Color32::from_rgb(235, 203, 139),
+                if is_de() {
+                    format!(
+                        "⚠ Brennweite passt nicht: die Kalibrierung misst {:.0} mm, eingetragen sind {:.0} mm ({:+.1} %). Reducer, Barlow oder den Wert im Hardware-Tab prüfen.",
+                        c.measured_mm,
+                        c.configured_mm,
+                        c.deviation() * 100.0
+                    )
+                } else {
+                    format!(
+                        "⚠ Focal length mismatch: calibration measures {:.0} mm, entered is {:.0} mm ({:+.1} %). Check reducer, Barlow or the value in the Hardware tab.",
+                        c.measured_mm,
+                        c.configured_mm,
+                        c.deviation() * 100.0
+                    )
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                let label = if is_de() {
+                    format!("{:.0} mm übernehmen", c.measured_mm.round())
+                } else {
+                    format!("Use {:.0} mm", c.measured_mm.round())
+                };
+                if ui.small_button(label).clicked() {
+                    self.apply_measured_focal_length();
+                }
+                if ui.small_button(t("✖ Ignore", "✖ Ignorieren")).clicked() {
+                    self.focal_warning = None;
+                }
+            });
+        }
 
         if let Some(err) = self.last_error.clone() {
             ui.separator();

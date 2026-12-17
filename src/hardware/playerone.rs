@@ -517,6 +517,9 @@ impl CameraBackend for PlayerOneCamera {
             sensor_temp_c: temp_c,
             can_pulse_guide: prop.is_has_st4_port != 0,
             is_color: prop.is_color_camera != 0,
+            adc_bits: u8::try_from(prop.bit_depth).ok().filter(|b| (8..=16).contains(b)),
+            e_per_adu: None,
+            e_per_adu_note: "",
         };
         self.info = Some(info.clone());
         Ok(info)

@@ -1,6 +1,7 @@
 //! Guiding-Schritt pro Frame: Lock-Shift, Orchestrator-Messung, Regler/PPEC/Korrektor, Pulse, GuideLog,
 //! sowie Wolken-Blindflug bzw. Star-Lost-Behandlung und Stern-Erkennung ohne aktives Guiding.
 
+use crate::control::calib_health::CalibWarning;
 use crate::control::corrector::{CorrectorInput, TemporalMode};
 use crate::control::guidelog::GuideLogStep;
 use crate::control::kalman::MIN_PULSE_MS;
@@ -17,6 +18,7 @@ impl ArgusApp {
     pub(in crate::ui) fn handle_all_stars_lost(&mut self, frame: &CameraFrame) {
         // Alle Sterne durch Wolken verdeckt -> V4-Gedächtnis einfrieren & Blind-PPEC+Drift-Überbrückung!
         self.orchestrator.freeze_memory = true;
+        self.calib_health.reset();
         let lost_t0 = *self.cloud_lost_since.get_or_insert_with(Instant::now);
         let cloud_s = lost_t0.elapsed().as_secs_f64();
 
@@ -352,6 +354,21 @@ impl ArgusApp {
             meas.pulse_ra_ms = pulse.ra_signed_ms;
             meas.pulse_dec_ms = pulse.dec_signed_ms;
 
+            // Passt die Kalibrierung noch? Beim Dithern springt der Lock-Punkt, das ist keine
+            // Wirkung der Pulse: dann die Historie verwerfen.
+            if self.settling.is_some() {
+                self.calib_health.reset();
+            } else if let Some(w) = self.calib_health.push(
+                ra_m,
+                dec_m,
+                self.last_applied_ra_arcsec,
+                self.last_applied_dec_arcsec,
+            ) {
+                let msg = calib_warning_text(w);
+                append_session_log("WARN", &msg);
+                self.status_line = format!("⚠ {msg}");
+            }
+
             // PHD2-kompatibles GuideLog mitschreiben (Distanzen in Pixeln!)
             let inv_ps = 1.0 / plate_scale.max(0.01);
             let avg_snr = self
@@ -511,5 +528,27 @@ impl ArgusApp {
                 self.last_error = Some(format!("{}: {e:#}", t("Inference error", "Inferenz-Fehler")));
             }
         }
+    }
+}
+
+/// Hinweistext zur Kalibrierungs-Warnung (Statuszeile, Log und Seitenleiste).
+pub(in crate::ui) fn calib_warning_text(w: CalibWarning) -> String {
+    match w {
+        CalibWarning::Rotated { angle_deg } => {
+            if is_de() {
+                format!(
+                    "Kamera-Drehung erkannt: Korrekturen wirken um etwa {angle_deg:+.0}° verdreht. Wurde die Kamera gedreht oder umgebaut? Bitte neu kalibrieren."
+                )
+            } else {
+                format!(
+                    "Camera rotation detected: corrections act about {angle_deg:+.0}° off. Was the camera rotated or remounted? Please recalibrate."
+                )
+            }
+        }
+        CalibWarning::Mirrored => t(
+            "DEC corrections act in the wrong direction (e.g. after a meridian flip or a changed mount setting). Please recalibrate.",
+            "DEC-Korrekturen wirken in die falsche Richtung (z. B. nach Meridian-Flip oder geänderter Montierungseinstellung). Bitte neu kalibrieren.",
+        )
+        .into(),
     }
 }

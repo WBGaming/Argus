@@ -557,6 +557,9 @@ impl CameraBackend for SvbonyCamera {
             sensor_temp_c: temp_c,
             can_pulse_guide: can_st4,
             is_color: prop.is_color_cam != 0,
+            adc_bits: u8::try_from(prop.max_bit_depth).ok().filter(|b| (8..=16).contains(b)),
+            e_per_adu: None,
+            e_per_adu_note: "",
         };
         self.info = Some(info.clone());
         Ok(info)

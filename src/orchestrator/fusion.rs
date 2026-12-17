@@ -385,7 +385,12 @@ impl StarOrchestrator {
         ))
     }
 
-    pub fn slot_by_id(&self, slot_id: usize) -> Option<&TrackSlot> {
+    /// Seitenlänge der Modell-Patches (und damit der PSF-Karten) in Pixeln.
+    pub fn patch_size(&self) -> usize {
+        self.patch_size
+    }
+
+        pub fn slot_by_id(&self, slot_id: usize) -> Option<&TrackSlot> {
         self.slots.iter().find(|s| s.id == slot_id)
     }
 

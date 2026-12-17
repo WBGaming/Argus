@@ -91,7 +91,13 @@ fn parse_host_port(url: &str) -> (String, u16) {
 
 fn alpaca_req(host: &str, port: u16, method: &str, path: &str, body: &str) -> Result<Value> {
     let mut stream = TcpStream::connect((host, port))
-        .with_context(|| format!("Alpaca-Verbindung zu {host}:{port} fehlgeschlagen"))?;
+        .with_context(|| {
+            if crate::ui::i18n::is_de() {
+                format!("Alpaca-Verbindung zu {host}:{port} fehlgeschlagen")
+            } else {
+                format!("Alpaca connection to {host}:{port} failed")
+            }
+        })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
@@ -439,7 +445,8 @@ impl MountWorker {
                                     last_poll = Instant::now();
                                     let _ = ev_tx.send(MountEvent::State(state.clone()));
                                     let _ = ev_tx.send(MountEvent::Status(format!(
-                                        "Montierung verbunden: {name} ({drv})"
+                                        "{}: {name} ({drv})",
+                                        crate::ui::i18n::t("Mount connected", "Montierung verbunden")
                                     )));
                                 }
                                 Err(e) => {
@@ -463,12 +470,15 @@ impl MountWorker {
                                 match b.slew_to(ra_hours, dec_deg) {
                                     Ok(()) => {
                                         let _ = ev_tx.send(MountEvent::Status(format!(
-                                            "Schwenke zu RA {ra_hours:.2}h / Dec {dec_deg:+.1}°..."
+                                            "{} RA {ra_hours:.2}h / Dec {dec_deg:+.1}°...",
+                                            crate::ui::i18n::t("Slewing to", "Schwenke zu")
                                         )));
                                     }
                                     Err(e) => {
-                                        let _ = ev_tx
-                                            .send(MountEvent::Error(format!("Slew-Fehler: {e:#}")));
+                                        let _ = ev_tx.send(MountEvent::Error(format!(
+                                            "{}: {e:#}",
+                                            crate::ui::i18n::t("Slew error", "Slew-Fehler")
+                                        )));
                                     }
                                 }
                             }
@@ -481,7 +491,8 @@ impl MountWorker {
                                     }
                                     Err(e) => {
                                         let _ = ev_tx.send(MountEvent::Error(format!(
-                                            "Kalibrier-Slew: {e:#}"
+                                            "{}: {e:#}",
+                                            crate::ui::i18n::t("Calibration slew", "Kalibrier-Slew")
                                         )));
                                     }
                                 }
@@ -492,7 +503,11 @@ impl MountWorker {
                                 match b.trigger_meridian_flip(&state) {
                                     Ok(()) => {
                                         let _ = ev_tx.send(MountEvent::Status(
-                                            "Meridian-Flip ausgelöst...".into(),
+                                            crate::ui::i18n::t(
+                                                "Meridian flip triggered...",
+                                                "Meridian-Flip ausgelöst...",
+                                            )
+                                            .into(),
                                         ));
                                     }
                                     Err(e) => {

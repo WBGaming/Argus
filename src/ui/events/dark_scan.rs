@@ -1,22 +1,31 @@
 //! Aktiver Sensor-Dark-Scan (Kappe drauf): Frame in die Multi-Exposure-Library einspeisen.
 
-use crate::calibration::darks::DarkFeedResult;
+use crate::calibration::darks::{DarkFeedResult, cap_check_frame};
 use crate::hardware::CameraFrame;
 use crate::hardware::alpaca::CameraCmd;
 use crate::ui::ArgusApp;
+use crate::ui::helpers::append_session_log;
 use crate::ui::i18n::is_de;
 use eframe::egui;
 
 impl ArgusApp {
     pub(in crate::ui) fn feed_dark_scan_frame(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
+        if !self.dark_cap_verified && !self.cap_check_passes(frame) {
+            self.viewport.update_frame(ctx, frame);
+            return;
+        }
         let res = self.dark_cal.feed_frame_library(frame, "mounts");
         match res {
             DarkFeedResult::AdvanceExposure {
                 finished_exp_ms,
                 next_exp_s,
+                next_gain,
                 step_index,
                 total_steps,
             } => {
+                if let Some(g) = next_gain {
+                    self.apply_camera_gain(g);
+                }
                 self.exposure_s = next_exp_s;
                 let _ = self.cam_worker.tx.send(CameraCmd::SetLooping {
                     active: true,
@@ -36,19 +45,11 @@ impl ArgusApp {
                 };
             }
             DarkFeedResult::FinishedAll { completed_steps } => {
-                // Ursprüngliche Belichtungszeit wiederherstellen & passendes Dark laden
-                self.exposure_s = self.dark_prev_exposure_s;
-                let _ = self.cam_worker.tx.send(CameraCmd::SetLooping {
-                    active: true,
-                    exposure_s: self.exposure_s,
-                });
-                let _ = self.dark_cal.try_load_for_exposure(
-                    "mounts",
-                    frame.width,
-                    frame.height,
-                    self.exposure_s,
-                );
+                // Ursprünglichen Gain und Belichtung wiederherstellen; das nächste Bild wählt das Dark.
+                self.restore_after_dark_scan();
                 self.sync_dark_hotpixels_to_map();
+                // Neue Darks: frühere "ohne Darks"/"nächstliegende"-Entscheidungen neu stellen.
+                self.dark_decisions.clear();
                 self.dark_cap_remove_notice = true;
                 if let Some(ref prof) = self.dark_cal.profile {
                     self.status_line = if is_de() {
@@ -75,5 +76,48 @@ impl ArgusApp {
             }
         }
         self.viewport.update_frame(ctx, frame);
+    }
+
+    /// Nach Ende oder Abbruch einer Dark-Aufnahme: Gain und Belichtung von vorher zurück.
+    pub(in crate::ui) fn restore_after_dark_scan(&mut self) {
+        if let Some(g) = self.dark_prev_gain.take() {
+            if self.cam_info.as_ref().and_then(|i| i.gain) != Some(g) {
+                self.apply_camera_gain(g);
+            }
+        }
+        self.exposure_s = self.dark_prev_exposure_s;
+        let _ = self.cam_worker.tx.send(CameraCmd::SetLooping {
+            active: true,
+            exposure_s: self.exposure_s,
+        });
+        self.dark_checked_key = None;
+    }
+
+    /// Kappen-Prüfung der ersten Bilder: unauffällige Bilder gehen normal in die Aufnahme,
+    /// Bilder mit Sternen werden verworfen. Zwei unauffällige Bilder: bestanden. Zwei auffällige:
+    /// Aufnahme pausieren und nachfragen (ein einzelner Treffer, etwa ein Satellit oder ein
+    /// kosmisches Teilchen, reicht nicht).
+    fn cap_check_passes(&mut self, frame: &CameraFrame) -> bool {
+        if self.dark_cap_warning.is_some() {
+            return false;
+        }
+        let check = cap_check_frame(frame);
+        if check.looks_open() {
+            self.dark_cap_counts.1 += 1;
+            if self.dark_cap_counts.1 >= 2 {
+                append_session_log(
+                    "WARN",
+                    &format!("Dark capture paused: {} stars, too bright = {}", check.stars, check.too_bright),
+                );
+                self.dark_cap_warning = Some(check);
+            }
+            false
+        } else {
+            self.dark_cap_counts.0 += 1;
+            if self.dark_cap_counts.0 >= 2 {
+                self.dark_cap_verified = true;
+            }
+            true
+        }
     }
 }

@@ -501,6 +501,9 @@ impl CameraBackend for QhyCcdCamera {
             sensor_temp_c: temp_c,
             can_pulse_guide: has_st4 && sdk.control_guide.is_some(),
             is_color,
+            adc_bits: None,
+            e_per_adu: None,
+            e_per_adu_note: "",
         };
         self.info = Some(info.clone());
         Ok(info)

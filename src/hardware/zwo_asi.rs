@@ -594,6 +594,10 @@ impl CameraBackend for ZwoAsiCamera {
             sensor_temp_c,
             can_pulse_guide: prop.st4_port != 0,
             is_color: prop.is_color_cam != 0,
+            adc_bits: u8::try_from(prop.bit_depth).ok().filter(|b| (8..=16).contains(b)),
+            e_per_adu: (prop.elec_per_adu.is_finite() && prop.elec_per_adu > 0.0).then_some(prop.elec_per_adu),
+            // Laut ZWO-SDK der Wert bei Gain 0 in nativen ADU; bei Gain g (0,1 dB) gilt e0 / 10^(g/200)
+            e_per_adu_note: "zwo: gain 0, native ADU",
         };
         self.info = Some(info.clone());
         Ok(info)

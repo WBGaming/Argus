@@ -205,7 +205,8 @@ impl V3FinetuneWorker {
                         "--telescope",
                         &spec.telescope,
                         "--filter",
-                        &spec.filter_type,
+                        // Das Distill-Skript kennt nur ir685 | uvir | any; "ohne Filter" = breitbandig inkl. IR
+                        if spec.filter_type == "none" { "any" } else { &spec.filter_type },
                         "--seeing-min",
                         &format!("{:.2}", spec.seeing_min),
                         "--seeing-max",

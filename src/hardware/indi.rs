@@ -85,7 +85,13 @@ impl IndiSession {
             .ok_or_else(|| anyhow!("Keine Netzwerkadresse für '{addr_str}'"))?;
 
         let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
-            .with_context(|| format!("INDI-Verbindung zu {addr_str} fehlgeschlagen"))?;
+            .with_context(|| {
+                if crate::ui::i18n::is_de() {
+                    format!("INDI-Verbindung zu {addr_str} fehlgeschlagen")
+                } else {
+                    format!("INDI connection to {addr_str} failed")
+                }
+            })?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
 
@@ -1072,6 +1078,9 @@ impl CameraBackend for IndiCamera {
             sensor_temp_c,
             can_pulse_guide: can_st4,
             is_color,
+            adc_bits: None,
+            e_per_adu: None,
+            e_per_adu_note: "",
         };
         self.info = Some(info.clone());
         Ok(info)

@@ -517,8 +517,7 @@ impl ArgusApp {
                         self.cam_param_warning = None;
                     }
                 }
-                self.cfg.hardware.camera_gain = Some(self.gain_input);
-                let _ = self.cam_worker.tx.send(CameraCmd::SetGain(self.gain_input));
+                self.apply_camera_gain(self.gain_input);
             }
             if let Some((lo, hi)) = gain_limits {
                 if gain_out_of_range {

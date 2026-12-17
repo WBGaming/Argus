@@ -83,8 +83,8 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Is any of my data uploaded?", "Werden Daten von mir hochgeladen?"),
                 a: (
-                    "Only if you opt in. Training data collection is off by default. When enabled, Argus collects small anonymous 32x32 pixel crops around guide stars plus seeing and signal values. Nothing is sent until you click 'Send anonymized now'. No sky coordinates, file paths or serial numbers are included.",
-                    "Nur wenn du zustimmst. Das Sammeln von Trainingsdaten ist standardmäßig aus. Eingeschaltet sammelt Argus kleine anonyme 32x32-Pixel-Ausschnitte um Leitsterne sowie Seeing- und Signalwerte. Gesendet wird erst, wenn du auf „Jetzt anonymisiert senden“ klickst. Himmelskoordinaten, Dateipfade oder Seriennummern sind nie enthalten.",
+                    "Only if you opt in. Both ways of sharing data are off by default and nothing is sent until you click upload.\nAnonymous samples (Cloud window): small 32x32 pixel crops around guide stars plus seeing and signal values, without sky coordinates.\nTraining data mode (for clear nights): every star crop with full annotation, including the sky position of the mount (RA/Dec, hour angle, pier side), exposure, optics and sensor values. The exact list is shown in the training data window before you start.\nNever included: your location, serial numbers, user or computer names, file paths.",
+                    "Nur wenn du zustimmst. Beide Wege, Daten zu teilen, sind standardmäßig aus, und gesendet wird erst, wenn du auf Hochladen klickst.\nAnonyme Proben (Cloud-Fenster): kleine 32x32-Pixel-Ausschnitte um Leitsterne sowie Seeing- und Signalwerte, ohne Himmelskoordinaten.\nTrainingsdaten-Modus (für klare Nächte): jeder Stern-Ausschnitt mit vollständiger Annotation, einschließlich der Himmelsposition der Montierung (RA/Dec, Stundenwinkel, Pier-Seite), Belichtung, Optik und Sensorwerten. Die genaue Liste steht vor dem Start im Fenster für Trainingsdaten.\nNie enthalten: dein Standort, Seriennummern, Benutzer- oder Rechnernamen, Dateipfade.",
                 ),
             },
             Faq {

@@ -187,6 +187,11 @@ pub struct CameraInfo {
     /// Farbsensor, der ein rohes Bayer-/CFA-Mosaik liefert (OSC). Argus wandelt solche Frames bei Bin 1
     /// mit `bayer_luma_inplace` in ein farbneutrales Luminanzbild um, bevor Sterne gemessen werden.
     pub is_color: bool,
+    /// Auflösung des A/D-Wandlers laut SDK (`None` = unbekannt).
+    pub adc_bits: Option<u8>,
+    /// Elektronen pro ADU laut Treiber (`None` = unbekannt); wofür der Wert gilt, steht in `e_per_adu_note`.
+    pub e_per_adu: Option<f32>,
+    pub e_per_adu_note: &'static str,
 }
 
 /// 3x3-Binomial-Luminanz `[1,2,1] x [1,2,1] / 16` fuer rohe Bayer-Mosaike (beliebige 2x2-Phase).
@@ -315,7 +320,7 @@ pub struct CameraFrame {
     pub captured_at: Instant,
 }
 
-/// Einheitliches Kameratreiber-Interface fÃ¼r Alpaca, ASCOM COM und INDI.
+/// Einheitliches Kameratreiber-Interface für Alpaca, ASCOM COM und INDI.
 pub trait CameraBackend {
     fn connect(&mut self) -> Result<CameraInfo>;
     fn disconnect(&mut self);
@@ -329,7 +334,7 @@ pub trait CameraBackend {
     fn abort_exposure(&mut self) {}
 }
 
-/// Einheitliches Montierungstreiber-Interface fÃ¼r Alpaca, ASCOM COM und INDI.
+/// Einheitliches Montierungstreiber-Interface für Alpaca, ASCOM COM und INDI.
 pub trait MountBackend {
     fn connect(&mut self) -> Result<telescope::MountState>;
     fn disconnect(&mut self);
@@ -349,7 +354,7 @@ pub trait MountBackend {
 }
 
 // ==============================================================================
-// ASYNCHRONE GERÃ„TE-ERKENNUNG (ALPACA UDP + ASCOM COM REGISTRY + INDI SERVER)
+// ASYNCHRONE GERÄTE-ERKENNUNG (ALPACA UDP + ASCOM COM REGISTRY + INDI SERVER)
 // ==============================================================================
 
 #[derive(Debug, Clone)]
@@ -524,7 +529,7 @@ impl HardwareDiscoveryWorker {
                             report.svb_cameras = svb;
                         }
 
-                        // 3) INDI TCP Server (kurzer Timeout, falls kein Server lÃ¤uft)
+                        // 3) INDI TCP Server (kurzer Timeout, falls kein Server läuft)
                         match indi::discover_indi_devices(&indi_host, indi_port, 1200) {
                             Ok(devs) => {
                                 let count = devs.len();
@@ -536,14 +541,18 @@ impl HardwareDiscoveryWorker {
                                         report.indi_mounts.push(d);
                                     }
                                 }
-                                report.notes.push(format!(
-                                    "INDI {indi_host}:{indi_port}: {count} GerÃ¤t(e) gefunden"
-                                ));
+                                report.notes.push(if crate::ui::i18n::is_de() {
+                                    format!("INDI {indi_host}:{indi_port}: {count} Gerät(e) gefunden")
+                                } else {
+                                    format!("INDI {indi_host}:{indi_port}: {count} device(s) found")
+                                });
                             }
                             Err(e) => {
-                                report.notes.push(format!(
-                                    "INDI {indi_host}:{indi_port}: nicht erreichbar ({e})"
-                                ));
+                                report.notes.push(if crate::ui::i18n::is_de() {
+                                    format!("INDI {indi_host}:{indi_port}: nicht erreichbar ({e})")
+                                } else {
+                                    format!("INDI {indi_host}:{indi_port}: unreachable ({e})")
+                                });
                             }
                         }
 
@@ -564,11 +573,19 @@ impl HardwareDiscoveryWorker {
                                     mounts.push(d.clone());
                                 }
                             }
-                            let note = format!(
-                                "INDI {indi_host}:{indi_port}: {} Kamera(s), {} Montierung(en)",
-                                cameras.len(),
-                                mounts.len()
-                            );
+                            let note = if crate::ui::i18n::is_de() {
+                                format!(
+                                    "INDI {indi_host}:{indi_port}: {} Kamera(s), {} Montierung(en)",
+                                    cameras.len(),
+                                    mounts.len()
+                                )
+                            } else {
+                                format!(
+                                    "INDI {indi_host}:{indi_port}: {} camera(s), {} mount(s)",
+                                    cameras.len(),
+                                    mounts.len()
+                                )
+                            };
                             let _ = ev_tx.send(DiscoveryEvent::IndiDevices {
                                 cameras,
                                 mounts,
@@ -576,9 +593,11 @@ impl HardwareDiscoveryWorker {
                             });
                         }
                         Err(e) => {
-                            let _ = ev_tx.send(DiscoveryEvent::Message(format!(
-                                "INDI-Scan fehlgeschlagen ({indi_host}:{indi_port}): {e}"
-                            )));
+                            let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
+                                format!("INDI-Scan fehlgeschlagen ({indi_host}:{indi_port}): {e}")
+                            } else {
+                                format!("INDI scan failed ({indi_host}:{indi_port}): {e}")
+                            }));
                         }
                     },
                     DiscoveryCmd::OpenAscomChooser {
@@ -593,26 +612,31 @@ impl HardwareDiscoveryWorker {
                         }
                         Ok(None) => {
                             let _ = ev_tx.send(DiscoveryEvent::Message(
-                                "ASCOM Chooser abgebrochen.".into(),
+                                crate::ui::i18n::t("ASCOM Chooser cancelled.", "ASCOM Chooser abgebrochen.").into(),
                             ));
                         }
                         Err(e) => {
                             let _ = ev_tx.send(DiscoveryEvent::Message(format!(
-                                "ASCOM Chooser Fehler: {e:#}"
+                                "{}: {e:#}",
+                                crate::ui::i18n::t("ASCOM Chooser error", "ASCOM Chooser Fehler")
                             )));
                         }
                     },
                     DiscoveryCmd::OpenAscomSetup { prog_id } => {
                         match ascom_com::open_driver_setup_dialog(&prog_id) {
                             Ok(()) => {
-                                let _ = ev_tx.send(DiscoveryEvent::Message(format!(
-                                    "ASCOM Setup-Dialog fÃ¼r '{prog_id}' geschlossen."
-                                )));
+                                let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
+                                    format!("ASCOM Setup-Dialog für '{prog_id}' geschlossen.")
+                                } else {
+                                    format!("ASCOM setup dialog for '{prog_id}' closed.")
+                                }));
                             }
                             Err(e) => {
-                                let _ = ev_tx.send(DiscoveryEvent::Message(format!(
-                                    "ASCOM Setup-Dialog Fehler ({prog_id}): {e:#}"
-                                )));
+                                let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
+                                    format!("ASCOM Setup-Dialog Fehler ({prog_id}): {e:#}")
+                                } else {
+                                    format!("ASCOM setup dialog error ({prog_id}): {e:#}")
+                                }));
                             }
                         }
                     }

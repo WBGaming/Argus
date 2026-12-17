@@ -7,4 +7,4 @@ mod mount;
 mod nina;
 mod dark_scan;
 mod frame_overlays;
-mod guiding_step;
+pub(in crate::ui) mod guiding_step;

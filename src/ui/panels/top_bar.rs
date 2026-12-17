@@ -11,8 +11,59 @@ impl ArgusApp {
     pub(in crate::ui) fn apply_language(&mut self, ctx: &egui::Context, lang: UiLanguage) {
         self.cfg.language = lang;
         set_language(lang);
+        // Texte, die beim Start noch in der alten Sprache gesetzt wurden und seitdem
+        // unverändert sind (z. B. Sprachwahl in der Willkommens-Tour), neu setzen.
+        fn relabel(s: &mut String, en: &str, de: &str) {
+            if s == en || s == de {
+                *s = t(en, de).into();
+            }
+        }
+        relabel(&mut self.last_pulse_summary, "No guiding command sent yet", "Noch kein Guiding-Befehl gesendet");
+        relabel(
+            &mut self.wizard.status_msg,
+            "Ready. Connect camera & mount, optionally slew to equator, then start.",
+            "Bereit. Kamera & Montierung verbinden, ggf. zum Äquator schwenken, dann starten.",
+        );
+        relabel(&mut self.wizard.report.seeing_label, "Not measured yet", "Noch nicht gemessen");
+        let id = &self.cfg.model.active_id;
+        let (ready_en, ready_de) = (format!("Model '{id}' ready"), format!("Modell '{id}' bereit"));
+        relabel(&mut self.status_line, &ready_en, &ready_de);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(lang.window_title().to_string()));
         self.save_config();
+    }
+
+    /// Tab der Kopfzeile als echter Button (Rahmen + Fläche), der aktive Tab hervorgehoben.
+    /// Vorher waren die Tabs reine `selectable_value`-Felder und sahen nicht klickbar aus.
+    fn tab_button(&mut self, ui: &mut egui::Ui, tab: ActiveTab, label: &str) -> egui::Response {
+        let active = self.active_tab == tab;
+        let (fill, stroke, text) = if active {
+            (
+                egui::Color32::from_rgb(30, 58, 84),
+                egui::Color32::from_rgb(108, 182, 230),
+                egui::Color32::from_rgb(232, 242, 250),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(24, 30, 41),
+                egui::Color32::from_rgb(47, 59, 82),
+                egui::Color32::from_rgb(190, 204, 220),
+            )
+        };
+        let mut rich = egui::RichText::new(label).color(text);
+        if active {
+            rich = rich.strong();
+        }
+        let resp = ui.add(
+            egui::Button::new(rich)
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0, stroke))
+                .corner_radius(5.0)
+                .min_size(egui::vec2(0.0, 26.0)),
+        );
+        if resp.clicked() {
+            self.active_tab = tab;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     pub(in crate::ui) fn show_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cloud_busy: bool) {
@@ -30,40 +81,17 @@ impl ArgusApp {
                     .color(egui::Color32::from_rgb(232, 242, 250)),
             );
             ui.separator();
-            ui.selectable_value(
-                &mut self.active_tab,
-                ActiveTab::LiveViewport,
-                t("Live Viewport", "Live-Ansicht"),
-            );
-            let r = ui.selectable_value(&mut self.active_tab, ActiveTab::Hardware, "Hardware");
+            let pulse_label = format!("📜 {} ({})", t("Pulse Log", "Pulse-Log"), self.pulse_log.len());
+            self.tab_button(ui, ActiveTab::LiveViewport, t("Live Viewport", "Live-Ansicht"));
+            let r = self.tab_button(ui, ActiveTab::Hardware, "Hardware");
             self.welcome.set_anchor(TourAnchor::TabHardware, r.rect);
-            let r = ui.selectable_value(
-                &mut self.active_tab,
-                ActiveTab::AiEngine,
-                t("AI & Engine", "KI & Engine"),
-            );
+            let r = self.tab_button(ui, ActiveTab::AiEngine, t("AI & Engine", "KI & Engine"));
             self.welcome.set_anchor(TourAnchor::TabAi, r.rect);
-            let r = ui.selectable_value(
-                &mut self.active_tab,
-                ActiveTab::Wizard,
-                t("Wizard", "Assistent"),
-            );
+            let r = self.tab_button(ui, ActiveTab::Wizard, t("Wizard", "Assistent"));
             self.welcome.set_anchor(TourAnchor::TabWizard, r.rect);
-            ui.selectable_value(
-                &mut self.active_tab,
-                ActiveTab::Benchmark,
-                t("CPU Benchmark", "CPU-Benchmark"),
-            );
-            ui.selectable_value(
-                &mut self.active_tab,
-                ActiveTab::PulseLog,
-                format!("📜 {} ({})", t("Pulse Log", "Pulse-Log"), self.pulse_log.len()),
-            );
-            let r = ui.selectable_value(
-                &mut self.active_tab,
-                ActiveTab::Help,
-                t("❓ Help", "❓ Hilfe"),
-            );
+            self.tab_button(ui, ActiveTab::Benchmark, t("CPU Benchmark", "CPU-Benchmark"));
+            self.tab_button(ui, ActiveTab::PulseLog, &pulse_label);
+            let r = self.tab_button(ui, ActiveTab::Help, t("❓ Help", "❓ Hilfe"));
             self.welcome.set_anchor(TourAnchor::TabHelp, r.rect);
             ui.separator();
             let cloud_btn_label = if !self.model_mgr.is_loaded() {

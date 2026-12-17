@@ -527,6 +527,9 @@ impl CameraBackend for ToupTekCamera {
             sensor_temp_c: temp_c,
             can_pulse_guide: has_st4 && sdk.st4_guide.is_some(),
             is_color: !is_mono,
+            adc_bits: u8::try_from(max_bits).ok().filter(|b| (8..=16).contains(b)),
+            e_per_adu: None,
+            e_per_adu_note: "",
         };
         self.info = Some(info.clone());
         Ok(info)

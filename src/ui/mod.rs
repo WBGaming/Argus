@@ -17,6 +17,8 @@ use crate::calibration::darks::SensorDarkCalibrator;
 use crate::cloud::dataset::{DATASET_DIR, DatasetRecorder, PendingSummary};
 use crate::cloud::{CloudHubState, TrainingCollector, spawn_fetch_manifest};
 use crate::config::AppConfig;
+use crate::control::calib_health::CalibHealthMonitor;
+use crate::control::focal_check::FocalCheck;
 use crate::control::corrector::{NeuralCorrector, TemporalMode};
 use crate::control::guidelog::Phd2GuideLogger;
 use crate::control::kalman::GuideController;
@@ -85,6 +87,10 @@ pub struct ArgusApp {
     last_applied_dec_arcsec: f64,
     last_ppec_ff_arcsec: f64,
     calib_matrix: CalibMatrix,
+    /// Erkennt im Guiding eine nicht mehr passende Kalibrierung (Kamera gedreht, DEC vertauscht).
+    calib_health: CalibHealthMonitor,
+    /// Die Kalibrierung hat eine deutlich andere Brennweite gemessen als eingetragen.
+    focal_warning: Option<FocalCheck>,
     auto_pier_flip: bool,
 
     // Hardware-Protokolle & Multi-Protokoll-Erkennung (Alpaca, ASCOM COM, INDI, ST-4)
@@ -94,6 +100,8 @@ pub struct ArgusApp {
     rotator_worker: RotatorWorker,
     rotator_state: RotatorState,
     gain_input: i32,
+    /// Letztes Senden des Gains (Seitenleisten-Regler sendet beim Ziehen gedrosselt).
+    gain_sent_at: Option<Instant>,
     cam_param_warning: Option<String>,
     discovery_worker: HardwareDiscoveryWorker,
     discovery: DiscoveryReport,
@@ -124,6 +132,26 @@ pub struct ArgusApp {
     dark_multi_mode: bool,
     dark_cap_confirm_open: bool,
     dark_cap_remove_notice: bool,
+    /// (Breite, Höhe, Gain, Belichtung ms), für die zuletzt das passende Dark gewählt wurde.
+    dark_checked_key: Option<(usize, usize, Option<i32>, u32)>,
+    /// Hinweis, wenn kein passendes Dark wirkt (falsches Binning/Gain) oder eines außerhalb der Toleranz.
+    dark_missing_warning: Option<String>,
+    /// Pfad des Library-Eintrags, aus dem das aktive Dark stammt (Markierung in der Liste).
+    dark_active_path: Option<std::path::PathBuf>,
+    /// Entscheidungen des Nutzers pro (Breite, Höhe, Gain) für diese Sitzung.
+    dark_decisions: std::collections::HashMap<(usize, usize, Option<i32>), ops::DarkDecision>,
+    /// Offene Nachfrage "Darks aufnehmen oder vorhandene verwenden?".
+    dark_prompt: Option<ops::DarkPrompt>,
+    /// Gain vor der Dark-Aufnahme (wird danach wiederhergestellt).
+    dark_prev_gain: Option<i32>,
+    /// Kappen-Prüfung zu Beginn der Dark-Aufnahme: bestanden (oder vom Nutzer übergangen)?
+    dark_cap_verified: bool,
+    /// Bisher geprüfte Bilder: (unauffällig, mit Sternen oder zu hell).
+    dark_cap_counts: (u32, u32),
+    /// Gesetzt, wenn die Prüfung anschlägt: Aufnahme pausiert, Warnfenster offen.
+    dark_cap_warning: Option<crate::calibration::darks::CapCheck>,
+    /// Eingabefeld der Gain-Liste im Dark-Menü.
+    dark_gains_text: String,
     dark_prev_exposure_s: f64,
     hotpixel_clean_enabled: bool,
     phd2_logger: Phd2GuideLogger,
@@ -197,6 +225,8 @@ pub struct ArgusApp {
     show_training_prompt: bool,
     training_pending_at: Instant,
     training_delete_armed: bool,
+    /// Optik während der Aufnahme geändert: neuer Setup-Schlüssel + Zeitpunkt (Entprellung vor neuer Sitzung)
+    training_setup_pending: Option<(String, Instant)>,
     /// Letzte Guiding-Messung (für die Frame-Annotation im Datensammel-Modus)
     last_guide_meas: Option<GuideMeasurement>,
     /// Bereits ins Session-Log geschriebene Zahl verworfener Kamera-Bilder
@@ -274,6 +304,13 @@ impl ArgusApp {
         let mount_protocol = MountProtocol::from_str_lossy(&cfg.hardware.mount_driver);
         let rotator_protocol = RotatorProtocol::from_str_lossy(&cfg.hardware.rotator_driver);
         let gain_input = cfg.hardware.camera_gain.unwrap_or(100);
+        let dark_gains_text = cfg
+            .hardware
+            .dark_gains
+            .iter()
+            .map(|g| g.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
 
         // Netzwerkzugriff nur nach ausdrücklichem Opt-In: ohne Haken fragt Argus das CDN erst
         // nach einem Klick im Cloud-Fenster (Standard: manuell).
@@ -317,6 +354,8 @@ impl ArgusApp {
             last_applied_dec_arcsec: 0.0,
             last_ppec_ff_arcsec: 0.0,
             calib_matrix: CalibMatrix::default(),
+            calib_health: CalibHealthMonitor::new(),
+            focal_warning: None,
             auto_pier_flip: true,
             camera_protocol,
             mount_protocol,
@@ -324,6 +363,7 @@ impl ArgusApp {
             rotator_worker: RotatorWorker::spawn(),
             rotator_state: RotatorState::default(),
             gain_input,
+            gain_sent_at: None,
             cam_param_warning: None,
             discovery_worker,
             discovery: DiscoveryReport::default(),
@@ -347,6 +387,16 @@ impl ArgusApp {
             dark_multi_mode: true,
             dark_cap_confirm_open: false,
             dark_cap_remove_notice: false,
+            dark_checked_key: None,
+            dark_missing_warning: None,
+            dark_active_path: None,
+            dark_decisions: std::collections::HashMap::new(),
+            dark_prompt: None,
+            dark_prev_gain: None,
+            dark_cap_verified: false,
+            dark_cap_counts: (0, 0),
+            dark_cap_warning: None,
+            dark_gains_text,
             dark_prev_exposure_s: 1.0,
             hotpixel_clean_enabled: true,
             phd2_logger: Phd2GuideLogger::new("logs"),
@@ -404,6 +454,7 @@ impl ArgusApp {
             training_pending,
             training_pending_at: Instant::now(),
             training_delete_armed: false,
+            training_setup_pending: None,
             last_guide_meas: None,
             cam_frames_dropped_logged: 0,
         }

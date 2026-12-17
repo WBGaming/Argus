@@ -11,10 +11,17 @@ pub enum ViewportClick {
     Right(f32, f32),
 }
 
+/// STF-Standard für die Hintergrundhelligkeit nach dem Auto-Stretch.
+pub const DEFAULT_STRETCH_TARGET_BG: f32 = 0.14;
+
 pub struct LiveViewport {
     texture: Option<egui::TextureHandle>,
     frame_size: [usize; 2],
     pub auto_stretch: bool,
+    /// Nur Anzeige: 3x3-Glättung vor dem Stretch (drückt Pixelrauschen, Sterne bleiben sichtbar)
+    pub display_smooth: bool,
+    /// Nur Anzeige: Zielhelligkeit des Himmelshintergrunds im Auto-Stretch (0.14 = STF-Standard)
+    pub stretch_target_bg: f32,
     pub show_psf_preview: bool,
     /// Entwickler-Debug-Ansicht: KI-X-Ray (Stern-Mesh, Hive-Strahlen, Vektoren, σ-Ellipsen & ML-Labels)
     pub debug_ai_overlay: bool,
@@ -34,6 +41,8 @@ impl LiveViewport {
             texture: None,
             frame_size: [0, 0],
             auto_stretch: true,
+            display_smooth: true,
+            stretch_target_bg: DEFAULT_STRETCH_TARGET_BG,
             show_psf_preview: true,
             debug_ai_overlay: false,
             psf_mean_tex: None,
@@ -131,7 +140,8 @@ impl LiveViewport {
     }
 
     pub fn update_frame(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
-        let (color_img, sat_frac, med_norm) = build_color_image(frame, self.auto_stretch);
+        let (color_img, sat_frac, med_norm) =
+            build_color_image(frame, self.auto_stretch, self.display_smooth, self.stretch_target_bg);
         self.frame_size = [frame.width, frame.height];
         self.last_saturated_frac = sat_frac;
         self.last_median_norm = med_norm;
@@ -888,8 +898,42 @@ fn build_heatmap_image(vals: &[f32], p: usize, variance_palette: bool) -> egui::
     egui::ColorImage::new([p, p], pixels)
 }
 
-fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> (egui::ColorImage, f32, f32) {
+/// Separierbare 3x3-Glättung [1 2 1] x [1 2 1] / 16, normiert auf 0..1 (nur für die Anzeige).
+/// Senkt das Pixelrauschen etwa auf ein Drittel, während Sterne mit FWHM >= 2 px nur leicht
+/// an Spitzenhelligkeit verlieren: im gestreckten Bild heben sie sich deutlich besser ab.
+fn smooth_121(px: &[u16], w: usize, h: usize, inv_max: f32) -> Vec<f32> {
+    let mut tmp = vec![0.0f32; w * h];
+    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let src = &px[y * w..(y + 1) * w];
+        for x in 0..w {
+            let l = src[x.saturating_sub(1)] as f32;
+            let c = src[x] as f32;
+            let r = src[(x + 1).min(w - 1)] as f32;
+            row[x] = (l + 2.0 * c + r) * 0.25 * inv_max;
+        }
+    });
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let up = &tmp[y.saturating_sub(1) * w..][..w];
+        let mid = &tmp[y * w..][..w];
+        let dn = &tmp[(y + 1).min(h - 1) * w..][..w];
+        for x in 0..w {
+            row[x] = ((up[x] + 2.0 * mid[x] + dn[x]) * 0.25).clamp(0.0, 1.0);
+        }
+    });
+    out
+}
+
+fn build_color_image(
+    frame: &CameraFrame,
+    auto_stretch: bool,
+    smooth: bool,
+    target_bg: f32,
+) -> (egui::ColorImage, f32, f32) {
     let inv_max = 1.0 / (frame.max_adu.max(1) as f32);
+    let (w, h) = (frame.width, frame.height);
+    let smoothed = (smooth && auto_stretch && w >= 3 && h >= 3 && frame.pixels.len() == w * h)
+        .then(|| smooth_121(&frame.pixels, w, h, inv_max));
 
     let mut s = Vec::with_capacity(frame.pixels.len() / 64 + 1);
     let mut sat_count = 0usize;
@@ -913,13 +957,23 @@ fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> (egui::ColorIma
     let effective_stretch = auto_stretch && med < 0.85 && sat_frac < 0.45;
 
     let (c0, m) = if effective_stretch {
-        let mut dev: Vec<f32> = s.iter().map(|&v| (v - med).abs()).collect();
+        // Stretch-Statistik aus dem Bild, das auch angezeigt wird (geglättet: kleineres Rauschen)
+        let (smed, mut dev) = match &smoothed {
+            Some(sm) => {
+                let mut ss: Vec<f32> = sm.iter().step_by(64).copied().collect();
+                ss.sort_unstable_by(|a, b| a.total_cmp(b));
+                let smed = ss[ss.len() / 2];
+                let dev: Vec<f32> = ss.iter().map(|&v| (v - smed).abs()).collect();
+                (smed, dev)
+            }
+            None => (med, s.iter().map(|&v| (v - med).abs()).collect()),
+        };
         dev.sort_unstable_by(|a, b| a.total_cmp(b));
         let mad = (dev[dev.len() / 2] * 1.4826).max(1e-4);
 
-        let c0 = (med - 2.5 * mad).clamp(0.0, 0.99);
-        let ms = ((med - c0) / (1.0 - c0).max(1e-6)).clamp(1e-4, 0.999);
-        let target_bg = 0.14_f32;
+        let c0 = (smed - 2.5 * mad).clamp(0.0, 0.99);
+        let ms = ((smed - c0) / (1.0 - c0).max(1e-6)).clamp(1e-4, 0.999);
+        let target_bg = target_bg.clamp(0.02, 0.5);
         let m = ((ms * (target_bg - 1.0)) / (ms * (2.0 * target_bg - 1.0) - target_bg))
             .clamp(1e-4, 0.9999);
         (c0, m)
@@ -928,21 +982,24 @@ fn build_color_image(frame: &CameraFrame, auto_stretch: bool) -> (egui::ColorIma
     };
 
     let inv_range = 1.0 / (1.0 - c0).max(1e-6);
+    let map = |norm: f32| -> egui::Color32 {
+        let out = if effective_stretch {
+            let x = ((norm - c0) * inv_range).clamp(0.0, 1.0);
+            (((m - 1.0) * x) / ((2.0 * m - 1.0) * x - m)).clamp(0.0, 1.0)
+        } else {
+            norm
+        };
+        egui::Color32::from_gray((out * 255.0) as u8)
+    };
 
-    let pixels: Vec<egui::Color32> = frame
-        .pixels
-        .par_iter()
-        .map(|&px| {
-            let norm = (px as f32 * inv_max).clamp(0.0, 1.0);
-            let out = if effective_stretch {
-                let x = ((norm - c0) * inv_range).clamp(0.0, 1.0);
-                (((m - 1.0) * x) / ((2.0 * m - 1.0) * x - m)).clamp(0.0, 1.0)
-            } else {
-                norm
-            };
-            egui::Color32::from_gray((out * 255.0) as u8)
-        })
-        .collect();
+    let pixels: Vec<egui::Color32> = match &smoothed {
+        Some(sm) if effective_stretch => sm.par_iter().map(|&v| map(v)).collect(),
+        _ => frame
+            .pixels
+            .par_iter()
+            .map(|&px| map((px as f32 * inv_max).clamp(0.0, 1.0)))
+            .collect(),
+    };
 
     (
         egui::ColorImage::new([frame.width, frame.height], pixels),

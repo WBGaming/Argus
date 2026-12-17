@@ -232,6 +232,10 @@ pub struct OpticsConfig {
     pub optical_design: String,
 }
 
+fn default_dark_gain_tolerance() -> i32 {
+    50
+}
+
 fn default_mount_driver() -> String {
     "alpaca".into()
 }
@@ -279,6 +283,12 @@ pub struct HardwareConfig {
     pub camera_gain: Option<i32>,
     #[serde(default = "default_true")]
     pub auto_sync_hardware_optics: bool,
+    /// Gains, für die die Dark-Library aufgenommen wird (leer = aktueller Kamera-Gain).
+    #[serde(default)]
+    pub dark_gains: Vec<i32>,
+    /// Darks gelten bis zu dieser Gain-Abweichung als passend.
+    #[serde(default = "default_dark_gain_tolerance")]
+    pub dark_gain_tolerance: i32,
     #[serde(default)]
     pub post_slew_pe_mode: PostSlewPeMode,
     /// OAG-Modus: Guide-Kamera sitzt hinter dem Rotator und dreht mit (Kalibrierungsmatrix rotiert live mit)
@@ -339,6 +349,8 @@ impl Default for AppConfig {
                 camera_binning: default_camera_binning(),
                 camera_gain: None,
                 auto_sync_hardware_optics: true,
+                dark_gains: Vec::new(),
+                dark_gain_tolerance: default_dark_gain_tolerance(),
                 post_slew_pe_mode: PostSlewPeMode::RelockSidereal,
                 oag_rotator_mode: false,
                 rotator_reverse: false,

@@ -24,7 +24,10 @@ impl ArgusApp {
             let current = self.cfg.optics.optical_design.clone();
             let label = |id: &str| -> &'static str {
                 match id {
-                    "refractor" => t("Refractor", "Refraktor"),
+                    "refractor_achromat" => t("Refractor: achromat", "Refraktor: Achromat"),
+                    "refractor_ed" => t("Refractor: ED doublet", "Refraktor: ED-Dublett"),
+                    "refractor_apo" => t("Refractor: apochromat (triplet)", "Refraktor: Apochromat (Triplett)"),
+                    "refractor" => t("Refractor: lens type unknown", "Refraktor: Linsentyp unbekannt"),
                     "newton" => "Newton",
                     "sct" => "Schmidt-Cassegrain",
                     "rc" => "Ritchey-Chrétien",
@@ -36,7 +39,18 @@ impl ArgusApp {
             egui::ComboBox::from_id_salt("optical_design_combo")
                 .selected_text(label(&current))
                 .show_ui(ui, |ui| {
-                    for id in ["", "refractor", "newton", "sct", "rc", "mak", "other"] {
+                    for id in [
+                        "",
+                        "refractor_achromat",
+                        "refractor_ed",
+                        "refractor_apo",
+                        "refractor",
+                        "newton",
+                        "sct",
+                        "rc",
+                        "mak",
+                        "other",
+                    ] {
                         if ui
                             .selectable_value(&mut self.cfg.optics.optical_design, id.to_string(), label(id))
                             .changed()
@@ -44,7 +58,12 @@ impl ArgusApp {
                             changed = true;
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text(t(
+                    "For refractors the lens type matters: achromats without an IR-cut filter show a strong colour halo around the stars.",
+                    "Bei Refraktoren zählt der Linsentyp: Achromate ohne IR-Sperrfilter zeigen einen starken Farbsaum um die Sterne.",
+                ));
         });
         ui.horizontal(|ui| {
             ui.label(t("Aperture (mm):", "Öffnung (mm):"));
@@ -69,6 +88,55 @@ impl ArgusApp {
                         .color(MUTED),
                 );
             }
+        });
+        if changed {
+            self.save_config();
+        }
+    }
+
+    /// Brennweite und Pixelgröße (im Hardware-Tab als Schieberegler, hier kompakt für den
+    /// Datensammel-Modus, damit alle Optik-Angaben an einer Stelle stehen).
+    fn show_focal_pixel_controls(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(t("Focal length (mm):", "Brennweite (mm):"));
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut self.cfg.optics.focal_length_mm)
+                        .range(50.0..=2500.0)
+                        .speed(1.0)
+                        .max_decimals(0),
+                )
+                .on_hover_text(t(
+                    "Effective focal length of the optics the guide camera looks through, including reducers or Barlows (for an OAG: the main telescope). Same value as in the Hardware tab.",
+                    "Effektive Brennweite der Optik, durch die die Guide-Kamera schaut, inklusive Reducer oder Barlow (beim OAG: das Hauptteleskop). Derselbe Wert wie im Hardware-Tab.",
+                ))
+                .changed();
+            ui.add_space(8.0);
+            ui.label(t("Pixel size (µm):", "Pixelgröße (µm):"));
+            // Liefert der Kameratreiber die Pixelgröße (inkl. Binning), gilt dieser Wert.
+            let from_camera = self.cfg.hardware.auto_sync_hardware_optics
+                && self.cam_info.as_ref().is_some_and(|i| i.pixel_size_um > 0.2);
+            if from_camera {
+                ui.label(format!("{:.2}", self.cfg.optics.pixel_size_um)).on_hover_text(t(
+                    "Reported by the camera driver (including binning).",
+                    "Vom Kameratreiber gemeldet (inklusive Binning).",
+                ));
+            } else {
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut self.cfg.optics.pixel_size_um)
+                            .range(1.0..=12.0)
+                            .speed(0.01)
+                            .max_decimals(2),
+                    )
+                    .on_hover_text(t(
+                        "No camera connected or hardware sync off: enter manually.",
+                        "Keine Kamera verbunden oder Hardware-Sync aus: von Hand eintragen.",
+                    ))
+                    .changed();
+            }
+            ui.label(RichText::new(format!("{:.2}\"/px", self.plate_scale())).color(MUTED));
         });
         if changed {
             self.save_config();
@@ -100,8 +168,8 @@ impl ArgusApp {
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(t(
-                        "Per frame: all star crops (32x32 px, as seen by the AI after calibration), UTC time, exposure, gain, binning, sensor temperature, calibration status, sky background, sky position of the mount (RA/Dec, hour angle, pier side), rotator angle, guiding state, measured error, sent corrections, AI predictions with uncertainty and swarm weights, star brightness and size, and a seeing estimate when Argus is confident about it.\nPer session: camera model, optics (design, aperture, focal length, filter), mount model, Argus version and model.\nNever recorded: your location, serial numbers, user or computer names, file paths.",
-                        "Pro Bild: alle Stern-Ausschnitte (32x32 px, so wie die KI sie nach der Kalibrierung sieht), UTC-Zeit, Belichtung, Gain, Binning, Sensortemperatur, Kalibrierstatus, Himmelshintergrund, Himmelsposition der Montierung (RA/Dec, Stundenwinkel, Pier-Seite), Rotatorwinkel, Guiding-Zustand, gemessene Abweichung, gesendete Korrekturen, KI-Vorhersagen mit Unsicherheit und Schwarm-Gewichten, Sternhelligkeit und -größe sowie eine Seeing-Schätzung, wenn Argus sich dabei sicher ist.\nPro Sitzung: Kameramodell, Optik (Bauart, Öffnung, Brennweite, Filter), Montierungsmodell, Argus-Version und Modell.\nNie aufgezeichnet: dein Standort, Seriennummern, Benutzer- oder Rechnernamen, Dateipfade.",
+                        "Per frame: all star crops (32x32 px, as seen by the AI after calibration), UTC time, exposure, gain, binning, sensor temperature, calibration status, sky background, sky position of the mount (RA/Dec, hour angle, pier side), rotator angle, guiding state, measured error, sent corrections, AI predictions with uncertainty and swarm weights, star brightness and size, a seeing estimate when Argus is confident about it, and every 10th frame the star-shape map (PSF) the AI uses. While the stars are lost (clouds), only every 10th frame is recorded.\nPer session: camera model and sensor values (ADC bits, electrons per ADU), optics (design, aperture, focal length, filter), mount model, the noise values of your dark library, Argus version and model.\nNever recorded: your location, serial numbers, user or computer names, file paths.",
+                        "Pro Bild: alle Stern-Ausschnitte (32x32 px, so wie die KI sie nach der Kalibrierung sieht), UTC-Zeit, Belichtung, Gain, Binning, Sensortemperatur, Kalibrierstatus, Himmelshintergrund, Himmelsposition der Montierung (RA/Dec, Stundenwinkel, Pier-Seite), Rotatorwinkel, Guiding-Zustand, gemessene Abweichung, gesendete Korrekturen, KI-Vorhersagen mit Unsicherheit und Schwarm-Gewichten, Sternhelligkeit und -größe, eine Seeing-Schätzung, wenn Argus sich dabei sicher ist, und alle 10 Bilder die Sternform-Karte (PSF), mit der die KI arbeitet. Solange die Sterne verloren sind (Wolken), wird nur jedes 10. Bild aufgezeichnet.\nPro Sitzung: Kameramodell und Sensorwerte (ADC-Bits, Elektronen pro ADU), Optik (Bauart, Öffnung, Brennweite, Filter), Montierungsmodell, die Rauschwerte deiner Dark-Library, Argus-Version und Modell.\nNie aufgezeichnet: dein Standort, Seriennummern, Benutzer- oder Rechnernamen, Dateipfade.",
                     ))
                     .small(),
                 );
@@ -109,13 +177,27 @@ impl ArgusApp {
         ui.add_space(4.0);
 
         self.show_optics_detail_controls(ui);
-        if self.cfg.optics.aperture_mm <= 0.0 || self.cfg.optics.optical_design.is_empty() {
+        self.show_focal_pixel_controls(ui);
+        if self.cfg.optics.aperture_mm <= 0.0
+            || self.cfg.optics.optical_design.is_empty()
+            || self.cfg.optics.optical_design == "refractor"
+        {
             ui.colored_label(
                 Color32::from_rgb(235, 203, 139),
                 t(
-                    "Tip: enter optical design and aperture, they make the data much more valuable.",
-                    "Tipp: Bauart und Öffnung eintragen, das macht die Daten deutlich wertvoller.",
+                    "Tip: enter optical design (for refractors including the lens type) and aperture, they make the data much more valuable.",
+                    "Tipp: Bauart (bei Refraktoren mit Linsentyp) und Öffnung eintragen, das macht die Daten deutlich wertvoller.",
                 ),
+            );
+        }
+        if self.training_mode_active() {
+            ui.label(
+                RichText::new(t(
+                    "Changing the optics while recording closes the current session and starts a new one, so every session keeps the correct setup.",
+                    "Änderst du die Optik während der Aufnahme, wird die laufende Sitzung abgeschlossen und eine neue begonnen, damit jede Sitzung das richtige Setup behält.",
+                ))
+                .small()
+                .color(MUTED),
             );
         }
         ui.horizontal(|ui| {

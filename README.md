@@ -5,63 +5,86 @@
 <h1 align="center">Argus Guiding</h1>
 
 <p align="center">
-  Native Rust multi-star autoguider using per-star 2D seeing models, adaptive PPEC, comet vector tracking, and N.I.N.A. PHD2 TCP protocol support.
+  Native multi-star autoguider written in Rust. Small neural networks measure every guide star, a trained swarm fusion combines them, and predictive control corrects your mount. Runs locally on the CPU, PHD2-compatible for N.I.N.A.
 </p>
 
 <p align="center">
-  <a href="https://argusguiding.com">Website &amp; Documentation</a> &middot;
+  <a href="https://argusguiding.com">Website</a> &middot;
+  <a href="https://argusguiding.com/docs.html">Documentation</a> &middot;
   <a href="https://github.com/WBGaming/Argus/releases">Releases</a> &middot;
   <a href="https://models.argusguiding.com/manifest.json">Model CDN Manifest</a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/guiding.png" width="900" alt="Argus guiding view: star field, error graph and target plot" />
 </p>
 
 ---
 
 ## Overview
 
-Argus is a native desktop autoguider written in Rust (`eframe`/`egui` + ONNX Runtime). It tracks up to 24 guide stars simultaneously, builds a per-star 2D PSF/seeing model, fuses star displacements via shift-invariant attention, and drives your mount through ZWO ASI Native USB, ASCOM Alpaca, ASCOM COM, INDI, or On-Camera ST-4.
+Argus is a desktop autoguider written in Rust (`eframe`/`egui` + ONNX Runtime). It measures up to 20 or more guide stars in every frame, keeps a 2D star shape and seeing model per star, fuses the star displacements into one robust position, and drives your mount through ASCOM, ASCOM Alpaca, INDI or the ST-4 port of the guide camera. Cameras connect through the native ZWO, QHY, Player One, ToupTek and SVBONY SDKs, or through ASCOM, Alpaca and INDI.
 
 ### Key Features
 
-- **Per-Star 2D Seeing Map & Constellation Mesh:** Subpixel position and uncertainty estimation across up to 24 stars with automatic rejection of satellite trails, cosmic rays, and localized seeing spikes.
-- **Adaptive PPEC & Fast Post-Slew Re-Lock:** Learns both fast pinion and main worm periodic errors live; Gram-Schmidt variable projection recovers worm phase in 14â€“28 s after a slew or meridian flip.
-- **Comet & Asteroid Vector Tracking:** Automatically flags objects drifting out of the rigid star mesh, fits their linear velocity vector in 20 s, and guides on the background star mesh plus vector offset.
-- **Auto-Exposure & Multi-Exposure Dark Library:** Hysteresis exposure control snapping directly to captured dark tiers, complete with static hot-pixel and blinking RTS-pixel masks.
-- **Reliability:** Blind cloud-coasting (PPEC + polar drift), independent camera and mount watchdogs, and a single 16-bit diagnostic FITS dump on true Star-Lost errors.
-- **N.I.N.A. Integration:** Built-in PHD2-compatible TCP server on port `4400` and PHD2-format GuideLog export.
-- **Multilingual UI:** English (default) and German, switchable live in the header.
+- **Three-stage AI pipeline:** per-star sub-pixel measurement with calibrated uncertainty (Stage 1), trained swarm fusion that ignores hot pixels, satellites and moving objects (Stage 2), and temporal control with Kalman filter or AI Corrector (Stage 3).
+- **Calibration wizard:** hot pixels, seeing, 2D camera matrix with pier side and DEC backlash, periodic error and polar alignment drift in one run. It also checks the entered guide focal length against the measured star motion.
+- **Predictive periodic error correction (PPEC):** learns the fast pinion and the slow worm period while guiding and finds the worm phase again within about 15 to 30 s after a slew or meridian flip.
+- **Comet and asteroid tracking:** measures the object's motion against the star field and moves the lock position at that rate.
+- **Dark library and auto-exposure:** multi-exposure master darks, hot pixel and blinking (RTS) pixel maps; auto-exposure snaps to exposures with a matching dark.
+- **Reliability:** cloud coasting, camera and mount watchdogs, automatic calibration flip after a meridian flip, one diagnostic FITS on a real star-lost event.
+- **N.I.N.A. integration:** PHD2-compatible server on port `4400` and PHD2-format guide logs.
+- **English and German UI**, switchable live.
+
+---
+
+## Screenshots
+
+The screenshots were taken with Argus connected to the Argus sky simulator over ASCOM Alpaca. The simulator renders stars with the measured star profile of a real night; values shown are simulator results.
+
+| Calibration wizard | Hardware |
+| --- | --- |
+| <img src="assets/screenshots/wizard.png" width="440" alt="Calibration wizard" /> | <img src="assets/screenshots/hardware.png" width="440" alt="Hardware tab" /> |
+| **Live view** | **AI and Engine** |
+| <img src="assets/screenshots/live.png" width="440" alt="Live view" /> | <img src="assets/screenshots/ai_engine.png" width="440" alt="AI and Engine tab" /> |
+
+The full walkthrough is in the [documentation](https://argusguiding.com/docs.html).
 
 ---
 
 ## AI Models
 
-Trained neural network weights (`Argus V4.2 Pro / Flash / Flash-Lite`, `Argus Hive V2`, `Corrector V2`) are hosted separately and not stored in this repository.
+The trained model weights (`Argus V4.6 Pro / Flash / Flash Lite / Ultra`, `Argus Hive V3`, `Corrector V3`) are hosted separately and are not stored in this repository.
 
-On first launch, click **Cloud -> Download Models** inside Argus to fetch and SHA-256-verify the models from `https://models.argusguiding.com`. After download, Argus runs 100% offline.
+On first launch, click **Cloud** in the top bar and download the models. Argus verifies every file with SHA-256 before it uses it. After that, Argus runs fully offline.
 
 ---
 
 ## Installation
 
 ### Windows (x64)
-Download `argus-*-windows-x64.zip` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), extract it, and run `argus.exe`.
+Download `argus-*-windows-x64.zip` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), extract it and run `argus.exe`. Later versions can be installed from inside Argus (Cloud window, signed updates).
 
-### Debian / Ubuntu / Raspberry Pi OS (APT â€” `amd64` & `arm64`)
+### Debian / Ubuntu / Raspberry Pi OS (APT, `amd64` and `arm64`)
 ```bash
 curl -fsSL https://apt.argusguiding.com/argus.gpg | sudo gpg --dearmor -o /usr/share/keyrings/argus.gpg
 echo "deb [signed-by=/usr/share/keyrings/argus.gpg] https://apt.argusguiding.com stable main" | sudo tee /etc/apt/sources.list.d/argus.list
 sudo apt update && sudo apt install argus
 ```
 
-### Arch / Fedora / Other Linux (Portable AppImage)
-Download `Argus-*-x86_64.AppImage` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), make it executable (`chmod +x Argus-*.AppImage`), and launch it.
+### Other Linux (AppImage)
+Download `Argus-*-x86_64.AppImage` from [GitHub Releases](https://github.com/WBGaming/Argus/releases), make it executable (`chmod +x Argus-*.AppImage`) and start it.
 
-Linux runtime data (`config.toml`, `models/`, `mounts/`, `logs/`) is stored automatically in `~/.local/share/argus/`.
+### macOS (Apple Silicon)
+Download the `.dmg` from [GitHub Releases](https://github.com/WBGaming/Argus/releases) and drag Argus into Applications.
+
+Runtime data (`config.toml`, `models/`, `mounts/`, `logs/`) is stored next to `argus.exe` on Windows (or in `%LOCALAPPDATA%\Argus` if that folder is not writable), in `~/.local/share/argus/` on Linux and in `~/Library/Application Support/Argus` on macOS.
 
 ---
 
-## Building from Source (Windows & Linux)
+## Building from Source
 
-Requirements: [Rust toolchain](https://rustup.rs/). On Linux, install GUI development headers (`libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libfontconfig1-dev`).
+Requirements: [Rust toolchain](https://rustup.rs/). On Linux, install the GUI development headers (`libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libfontconfig1-dev`).
 
 ```bash
 cargo test --lib
@@ -70,6 +93,13 @@ cargo build --release --bin argus
 
 ---
 
-## Privacy & Voluntary Training Data
+## Privacy and Voluntary Training Data
 
-Argus does not phone home in the background. Voluntary training telemetry (`Cloud -> Community Training Data`) is **disabled by default**. Only when explicitly enabled and manually submitted does Argus upload anonymized `32x32` star crops plus FWHM/SNR/seeing metrics to `https://upload.argusguiding.com/submit` (no sky coordinates, no file paths, no hardware serial numbers).
+Argus does not contact any server in the background. It only goes online when you click something in the Cloud window (model download, update check, upload). An automatic check at startup can be enabled there and is off by default.
+
+Sharing data is voluntary and off by default, and nothing is sent until you click upload:
+
+- **Anonymous samples:** small `32x32` pixel crops around guide stars plus seeing and signal values, without sky coordinates.
+- **Training data mode (for clear nights):** every star crop with full annotation, including the sky position of the mount (RA/Dec, hour angle, pier side), exposure, optics and sensor values. The complete list is shown in the app before you start.
+
+Never included: your location, serial numbers, user or computer names, file paths. Uploads go to `https://upload.argusguiding.com`.

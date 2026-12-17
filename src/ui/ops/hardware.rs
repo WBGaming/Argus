@@ -14,6 +14,23 @@ use crate::ui::wizard::CalibMatrix;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 impl ArgusApp {
+    /// Setzt den Kamera-Gain (Hardware-Menü und Seitenleisten-Regler): in den unterstützten Bereich
+    /// begrenzen, Konfiguration und `cam_info` nachführen (der Trainingsdatensatz liest den Gain dort)
+    /// und an die Kamera senden.
+    pub(in crate::ui) fn apply_camera_gain(&mut self, gain: i32) {
+        let gain = match self.cam_info.as_ref().map(|i| (i.gain_min, i.gain_max)) {
+            Some((Some(lo), Some(hi))) => gain.clamp(lo, hi),
+            _ => gain.max(0),
+        };
+        self.gain_input = gain;
+        self.cfg.hardware.camera_gain = Some(gain);
+        if let Some(info) = self.cam_info.as_mut() {
+            info.gain = Some(gain);
+            let _ = self.cam_worker.tx.send(CameraCmd::SetGain(gain));
+        }
+        self.gain_sent_at = Some(Instant::now());
+    }
+
     pub(in crate::ui) fn current_rotator_deg(&self) -> f64 {
         match self.rotator_protocol {
             RotatorProtocol::Manual => self.cfg.hardware.manual_rotator_deg.rem_euclid(360.0),

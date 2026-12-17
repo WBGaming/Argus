@@ -129,6 +129,7 @@ impl ArgusApp {
                 });
             }
         }
+        self.show_sidebar_gain_slider(ui);
         ui.checkbox(
             &mut self.cfg.guiding.auto_exposure_enabled,
             t("⚡ Auto-Exposure (Dark Snap)", "⚡ Belichtungsautomatik (Dark-Raster)"),
@@ -163,7 +164,7 @@ impl ArgusApp {
                     .step_by(1.0)
                     .text(t("Target SNR", "Ziel-SNR")),
                 );
-                let dark_cnt = self.dark_cal.library_entries.len();
+                let dark_cnt = self.usable_dark_exposures().len();
                 ui.small(if dark_cnt >= 2 {
                     if is_de() {
                         format!("Dunkelbild-Raster aktiv ({dark_cnt} Stufen)")
@@ -180,6 +181,30 @@ impl ArgusApp {
             });
         }
         ui.checkbox(&mut self.viewport.auto_stretch, "STF Auto-Stretch");
+        if self.viewport.auto_stretch {
+            ui.indent("stretch_cfg", |ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.viewport.stretch_target_bg, 0.03..=0.40)
+                        .step_by(0.01)
+                        .text(t("Brightness", "Helligkeit")),
+                )
+                .on_hover_text(t(
+                    "Brightness of the sky background in the live view. Display only, the AI always sees the unchanged image.",
+                    "Helligkeit des Himmelshintergrunds in der Live-Ansicht. Nur Anzeige, die KI sieht immer das unveränderte Bild.",
+                ));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.viewport.display_smooth, t("Smooth noise", "Rauschen glätten"))
+                        .on_hover_text(t(
+                            "Softens pixel noise for your eyes so faint stars stand out. Display only, the AI always sees the unchanged image.",
+                            "Glättet das Pixelrauschen fürs Auge, damit schwache Sterne hervortreten. Nur Anzeige, die KI sieht immer das unveränderte Bild.",
+                        ));
+                    if ui.small_button(t("Reset", "Zurücksetzen")).clicked() {
+                        self.viewport.stretch_target_bg = crate::ui::viewport::DEFAULT_STRETCH_TARGET_BG;
+                        self.viewport.display_smooth = true;
+                    }
+                });
+            });
+        }
         ui.checkbox(
             &mut self.viewport.show_psf_preview,
             t("🗺 2D PSF/Seeing Preview", "🗺 2D-PSF/Seeing-Vorschau"),
@@ -214,6 +239,38 @@ impl ArgusApp {
                     ))
                     .animate(true),
             );
+        }
+    }
+
+    /// Gain direkt neben dem Live-Bild: beim Ziehen alle 250 ms an die Kamera, beim Loslassen
+    /// sofort, damit die Wirkung im nächsten Bild sichtbar ist.
+    fn show_sidebar_gain_slider(&mut self, ui: &mut egui::Ui) {
+        let Some((lo, hi)) = self.cam_info.as_ref().and_then(|i| match (i.gain_min, i.gain_max) {
+            (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
+            _ => None,
+        }) else {
+            return;
+        };
+        let mut g = self.gain_input.clamp(lo, hi);
+        let resp = ui
+            .add(egui::Slider::new(&mut g, lo..=hi).text("Gain"))
+            .on_hover_text(t(
+                "Camera gain, applied live. Darks are gain-specific: after a large change, capture a matching dark library.",
+                "Kamera-Gain, wirkt live. Darks gelten pro Gain: nach größerer Änderung passende Dark-Library aufnehmen.",
+            ));
+        let throttled = self
+            .gain_sent_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(250));
+        if resp.changed() {
+            self.gain_input = g;
+            self.cfg.hardware.camera_gain = Some(g);
+            if !resp.dragged() || throttled {
+                self.apply_camera_gain(g);
+            }
+        }
+        // Letzten Wert nach dem Ziehen sicher senden (er kann in der Drosselpause gelegen haben).
+        if resp.drag_stopped() && self.cam_info.as_ref().and_then(|i| i.gain) != Some(self.gain_input) {
+            self.apply_camera_gain(self.gain_input);
         }
     }
 }
