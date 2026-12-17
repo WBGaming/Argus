@@ -58,6 +58,8 @@ The trained model weights (`Argus V4.6 Pro / Flash / Flash Lite / Ultra`, `Argus
 
 On first launch, click **Cloud** in the top bar and download the models. Argus verifies every file with SHA-256 before it uses it. After that, Argus runs fully offline.
 
+**Status:** Argus is a beta and not yet trained on real sky data. The current models learned from a physical sky simulation. The first real recordings from users are now coming in and help us check and improve the simulation. Early results look promising, but real-sky guiding still needs more testing on different mounts, optics and nights before we make performance claims.
+
 ---
 
 ## Installation

@@ -699,6 +699,8 @@ impl CalibrationWizard {
                     .atan2(self.cal_east_vec.0)
                     .to_degrees()
                     .rem_euclid(360.0);
+                // 359.99° würde als "360.0°" angezeigt; das ist derselbe Winkel wie 0°
+                let angle_deg = if angle_deg >= 359.95 { 0.0 } else { angle_deg };
 
                 self.report.measured_guide_rate_as_s = rate_as_s;
                 // Ost minus West: die Pulse-Bewegung zählt doppelt, gleichmäßige Drift fällt heraus
