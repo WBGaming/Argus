@@ -9,28 +9,33 @@ mod events;
 mod helpers;
 mod ops;
 mod panels;
+mod profiler;
 mod star_tracking;
 mod tabs;
 mod windows;
 
 use crate::calibration::darks::SensorDarkCalibrator;
+use crate::calibration::mount_cal::{CALIBRATION_FILE, StoredCalibration};
 use crate::cloud::dataset::{DATASET_DIR, DatasetRecorder, PendingSummary};
 use crate::cloud::{CloudHubState, TrainingCollector, spawn_fetch_manifest};
 use crate::config::AppConfig;
+use crate::control::assistant::{AssistantReport, GuidingAssistant};
+use crate::control::calib_check::CalIssue;
 use crate::control::calib_health::CalibHealthMonitor;
-use crate::control::focal_check::FocalCheck;
 use crate::control::corrector::{NeuralCorrector, TemporalMode};
+use crate::control::focal_check::FocalCheck;
 use crate::control::guidelog::Phd2GuideLogger;
 use crate::control::kalman::GuideController;
 use crate::control::ppec::{AdaptivePpec, MountProfile};
-use crate::hardware::{
-    CameraInfo, CameraProtocol, DiscoveryCmd, DiscoveryReport, HardwareDiscoveryWorker,
-    MountProtocol,
-};
+use crate::control::quick_cal::QuickCal;
 use crate::hardware::alpaca::CameraWorker;
 use crate::hardware::nina_bridge::NinaBridge;
 use crate::hardware::rotator::{RotatorProtocol, RotatorState, RotatorWorker};
 use crate::hardware::telescope::{MountCmd, MountState, MountWorker};
+use crate::hardware::{
+    CameraInfo, CameraProtocol, DiscoveryCmd, DiscoveryReport, HardwareDiscoveryWorker,
+    MountProtocol,
+};
 use crate::orchestrator::fusion::{GuideMeasurement, StarOrchestrator};
 use crate::ui::eye_icon::ArgusEyeController;
 use crate::ui::graphs::GuidingGraphPanel;
@@ -56,9 +61,11 @@ enum ActiveTab {
     Hardware,
     AiEngine,
     Wizard,
-    Benchmark,
+    Performance,
     PulseLog,
     Help,
+    Cloud,
+    Settings,
 }
 
 #[derive(Clone)]
@@ -89,8 +96,25 @@ pub struct ArgusApp {
     calib_matrix: CalibMatrix,
     /// Erkennt im Guiding eine nicht mehr passende Kalibrierung (Kamera gedreht, DEC vertauscht).
     calib_health: CalibHealthMonitor,
+    /// Läuft gerade eine Achsen-Kalibrierung während des Guidings (Start ohne Kalibrierung)?
+    quick_cal: Option<QuickCal>,
+    /// Rückfrage beim Guiding-Start ohne gültige Kalibrierung.
+    uncal_dialog_open: bool,
     /// Die Kalibrierung hat eine deutlich andere Brennweite gemessen als eingetragen.
     focal_warning: Option<FocalCheck>,
+    /// Befunde der Plausibilitätsprüfung der letzten Kalibrierung
+    calib_issues: Vec<CalIssue>,
+    /// Zuletzt gespeicherte Kalibrierung (calibration.toml), Vergleich für die nächste
+    stored_calibration: Option<StoredCalibration>,
+    /// Kennung der verbundenen Montierung (Treiberart + Name) für ihr automatisches Profil
+    mount_profile_key: Option<String>,
+    /// Schlüssel, dessen automatisches Profil in diesem Programmlauf schon geladen wurde
+    mount_profile_loaded: Option<String>,
+    /// Letzte Meldung zum automatischen Montierungsprofil (Anzeige im AI-Engine-Tab)
+    mount_profile_note: String,
+    /// Laufende Messung des Guiding Assistant (Pulsausgabe pausiert) und letztes Ergebnis
+    assistant: Option<GuidingAssistant>,
+    assistant_report: Option<AssistantReport>,
     auto_pier_flip: bool,
 
     // Hardware-Protokolle & Multi-Protokoll-Erkennung (Alpaca, ASCOM COM, INDI, ST-4)
@@ -166,6 +190,10 @@ pub struct ArgusApp {
     detected_stars: Vec<DetectedStar>,
     last_frame_id: u64,
     last_readout_ms: f32,
+    /// Laufzeit-Profiling für den Performance-Tab
+    profiler: profiler::Profiler,
+    /// Dauer des letzten `process_frame` (ms), für die Aufteilung im Profiler
+    prof_process_ms: f32,
     active_tab: ActiveTab,
     status_line: String,
     last_error: Option<String>,
@@ -175,6 +203,8 @@ pub struct ArgusApp {
     settling: Option<SettlingState>,
     /// Zeitpunkt, seit dem alle Sterne durch Wolken verdeckt sind (für Blind PPEC+Drift-Überbrückung)
     cloud_lost_since: Option<Instant>,
+    /// Letzte Warnung "Puls am Maximum" (gedrosselt auf alle 30 s)
+    last_limit_warning: Option<Instant>,
     cloud_coasting_enabled: bool,
     cloud_coasting_pulses: u32,
     /// Live-Log aller an die Montierung gesendeten PulseGuide-Befehle (wie PHD2-Statuszeile + Log)
@@ -193,6 +223,8 @@ pub struct ArgusApp {
     manual_preferred_stars: Vec<DetectedStar>,
     /// Kometen-/Objekt-Vektor-Tracker (misst konstanten Bewegungsvektor gegen das starre Sternen-Mesh!)
     comet_tracker: Option<CometVectorTracker>,
+    /// Lock-Shift, den N.I.N.A. über die PHD2-API vorgibt
+    api_lock_shift: star_tracking::ApiLockShift,
     comet_measure_secs: f64,
     /// Proaktiver Himmels-Scanner: erkennt automatisch neue bewegte Objekte (Kometen/Asteroiden) als △!
     sky_tracks: Vec<SkyObjectTrack>,
@@ -203,6 +235,9 @@ pub struct ArgusApp {
     cam_watchdog_tripped: bool,
     last_mount_hb_at: Option<Instant>,
     mount_watchdog_tripped: bool,
+    /// Laufende automatische Neuverbindung (None = keine)
+    cam_reconnect: Option<crate::ui::ops::AutoReconnect>,
+    mount_reconnect: Option<crate::ui::ops::AutoReconnect>,
     diag_dumped_for_current_loss: bool,
     /// Fast-Track Auto-Exposure (mit Dark-Library-Snap & Hysterese)
     last_auto_exp_adjust: Instant,
@@ -211,7 +246,6 @@ pub struct ArgusApp {
     cloud_hub: Arc<Mutex<CloudHubState>>,
     /// Argus-Updater (Prüfen / signiertes Update installieren)
     app_update: Arc<Mutex<UpdateState>>,
-    show_cloud_window: bool,
     training_collector: TrainingCollector,
     /// Willkommens-Tour beim ersten Start (über den Hilfe-Tab jederzeit neu startbar)
     welcome: WelcomeTour,
@@ -244,8 +278,7 @@ impl ArgusApp {
 
         // Konfiguriertes Modell laden; ältere Generation (V4.5) wird auf den lokal vorhandenen
         // Nachfolger gleicher Größe (V4.6) angehoben, fehlende Modelle fallen auf das beste vorhandene zurück.
-        if let Some(id) =
-            ops::resolve_model_id(&model_mgr, &cfg.model.active_id, cfg.model.pinned)
+        if let Some(id) = ops::resolve_model_id(&model_mgr, &cfg.model.active_id, cfg.model.pinned)
         {
             cfg.model.active_id = id;
         }
@@ -291,11 +324,57 @@ impl ArgusApp {
         controller.params.dec_guide_mode = cfg.guiding.dec_guide_mode;
         controller.params.pa_drift_ff_enabled = cfg.guiding.pa_drift_ff_enabled;
         controller.seed_pa_drift(cfg.guiding.pa_dec_drift_arcsec_min);
+        let g = &cfg.guiding;
+        controller.params.min_move_arcsec = g.min_move_arcsec.clamp(0.0, 0.5);
+        controller.params.aggression_ra = g.aggression_ra.clamp(0.1, 1.0);
+        controller.params.aggression_dec = g.aggression_dec.clamp(0.1, 1.0);
+        controller.params.drift_feedforward = g.drift_feedforward.clamp(0.0, 1.0);
+        controller.params.max_ra_ms = g.max_ra_ms.clamp(100, 5000);
+        controller.params.max_dec_ms = g.max_dec_ms.clamp(100, 5000);
+        controller.params.use_kalman = g.use_kalman;
+        controller.params.dec_algorithm = g.dec_algorithm;
+        controller.params.backlash_mode = g.backlash_mode;
+        controller.params.innovation_gate = g.innovation_gate;
+        // KI-Korrektor nur, wenn er auch geladen werden konnte
+        let temporal_mode =
+            if g.temporal_mode == TemporalMode::NeuralCorrector && !corrector.is_loaded() {
+                TemporalMode::ClassicKalman
+            } else {
+                g.temporal_mode
+            };
 
         let mut viewport = LiveViewport::new();
         viewport.show_psf_preview = cfg.guiding.show_psf_preview;
         viewport.debug_ai_overlay = cfg.guiding.debug_ai_overlay;
         let cloud_coasting_enabled = cfg.guiding.cloud_coasting_enabled;
+
+        // Gespeicherte Kalibrierung: immer als Vergleich laden, als aktive Kalibrierung nur auf
+        // Wunsch und nur, wenn Brennweite, Pixelgröße und Binning noch passen
+        let stored_calibration = StoredCalibration::load(CALIBRATION_FILE);
+        let mut calib_matrix = CalibMatrix::default();
+        if cfg.guiding.restore_calibration
+            && let Some(s) = stored_calibration.as_ref()
+            && s.matches_equipment(
+                cfg.optics.focal_length_mm,
+                cfg.optics.pixel_size_um,
+                cfg.hardware.camera_binning,
+            )
+        {
+            calib_matrix = CalibMatrix {
+                east_unit: s.east_unit,
+                north_unit: s.north_unit,
+                cal_dec_deg: s.cal_dec_deg,
+                cal_pier_side: s.cal_pier_side,
+                cal_rotator_deg: s.cal_rotator_deg,
+                valid: true,
+            };
+            controller.params.guide_rate_arcsec_s = s.ra_rate_as_s.clamp(1.5, 30.0);
+            controller.params.guide_rate_dec_arcsec_s = helpers::dec_rate_from_calibration(
+                s.dec_rate_as_s,
+                controller.params.guide_rate_arcsec_s,
+            );
+            helpers::append_session_log("CAL", "Calibration restored from calibration.toml");
+        }
 
         let use_kalman_pref = controller.params.use_kalman;
         let mount_url = cfg.hardware.mount_alpaca_url.clone();
@@ -313,7 +392,7 @@ impl ArgusApp {
             .join(", ");
 
         // Netzwerkzugriff nur nach ausdrücklichem Opt-In: ohne Haken fragt Argus das CDN erst
-        // nach einem Klick im Cloud-Fenster (Standard: manuell).
+        // nach einem Klick im Cloud-Tab (Standard: manuell).
         let cloud_hub = Arc::new(Mutex::new(CloudHubState::default()));
         let no_models_locally = !model_mgr.is_loaded();
         if cfg.cloud.auto_check_updates {
@@ -325,7 +404,7 @@ impl ArgusApp {
             spawn_update_check(app_update.clone(), cfg.cloud.revoked_update_keys.clone());
         }
         // Bei der Erstinstallation übernimmt die Willkommens-Tour den Hinweis auf den Cloud-Button
-        let show_cloud_window = no_models_locally && cfg.welcome_done;
+        let open_cloud_tab = no_models_locally && cfg.welcome_done;
         let show_welcome = !cfg.welcome_done;
         let welcome = WelcomeTour::new(show_welcome);
         // Liegen noch Trainingsdaten aus früheren Nächten auf der Platte? Dann beim Start nachfragen.
@@ -344,7 +423,7 @@ impl ArgusApp {
             model_mgr,
             orchestrator,
             controller,
-            temporal_mode: TemporalMode::ClassicKalman,
+            temporal_mode,
             use_kalman_pref,
             corrector,
             ppec: AdaptivePpec::new(12.2, 480.0),
@@ -353,9 +432,18 @@ impl ArgusApp {
             last_applied_ra_arcsec: 0.0,
             last_applied_dec_arcsec: 0.0,
             last_ppec_ff_arcsec: 0.0,
-            calib_matrix: CalibMatrix::default(),
+            calib_matrix,
             calib_health: CalibHealthMonitor::new(),
+            quick_cal: None,
+            uncal_dialog_open: false,
             focal_warning: None,
+            calib_issues: Vec::new(),
+            stored_calibration,
+            mount_profile_key: None,
+            mount_profile_loaded: None,
+            mount_profile_note: String::new(),
+            assistant: None,
+            assistant_report: None,
             auto_pier_flip: true,
             camera_protocol,
             mount_protocol,
@@ -376,7 +464,7 @@ impl ArgusApp {
             slew_ended_at: None,
             sidereal_relock_active: false,
             guiding_before_slew: false,
-            profile_name: "NEQ6-R_Pro".into(),
+            profile_name: String::new(),
             available_profiles: MountProfile::list_names("mounts"),
             wizard: CalibrationWizard::new(),
             dark_cal: SensorDarkCalibrator::new(),
@@ -411,17 +499,28 @@ impl ArgusApp {
             detected_stars: Vec::new(),
             last_frame_id: 0,
             last_readout_ms: 0.0,
-            active_tab: ActiveTab::LiveViewport,
+            profiler: profiler::Profiler::default(),
+            prof_process_ms: 0.0,
+            active_tab: if open_cloud_tab {
+                ActiveTab::Cloud
+            } else {
+                ActiveTab::LiveViewport
+            },
             status_line,
             last_error,
             v3_finetune: V3FinetuneWorker::new(),
             v3_auto_specialize: true,
             settling: None,
             cloud_lost_since: None,
+            last_limit_warning: None,
             cloud_coasting_enabled,
             cloud_coasting_pulses: 0,
             pulse_log: VecDeque::with_capacity(256),
-            last_pulse_summary: t("No guiding command sent yet", "Noch kein Guiding-Befehl gesendet").into(),
+            last_pulse_summary: t(
+                "No guiding command sent yet",
+                "Noch kein Guiding-Befehl gesendet",
+            )
+            .into(),
             flex_calc_dra_as: 0.0,
             flex_calc_ddec_as: 0.0,
             flex_calc_minutes: 30.0,
@@ -431,6 +530,7 @@ impl ArgusApp {
             star_scan: None,
             manual_preferred_stars: Vec::new(),
             comet_tracker: None,
+            api_lock_shift: Default::default(),
             comet_measure_secs: 20.0,
             sky_tracks: Vec::new(),
             eye: ArgusEyeController::new(),
@@ -438,12 +538,13 @@ impl ArgusApp {
             cam_watchdog_tripped: false,
             last_mount_hb_at: None,
             mount_watchdog_tripped: false,
+            cam_reconnect: None,
+            mount_reconnect: None,
             diag_dumped_for_current_loss: false,
             last_auto_exp_adjust: Instant::now(),
             auto_exp_snr_hist: VecDeque::with_capacity(8),
             cloud_hub,
             app_update,
-            show_cloud_window,
             training_collector: TrainingCollector::default(),
             welcome,
             help_query: String::new(),
@@ -474,7 +575,6 @@ impl ArgusApp {
             .unwrap_or(false);
         cloud || update
     }
-
 }
 
 impl eframe::App for ArgusApp {
@@ -490,6 +590,7 @@ impl eframe::App for ArgusApp {
         self.poll_camera_events(ctx);
         self.poll_v3_finetune();
         self.check_hardware_watchdogs();
+        self.poll_auto_reconnect();
         self.poll_cloud_hub();
         self.poll_app_update();
 
@@ -518,6 +619,7 @@ impl eframe::App for ArgusApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let t_ui = Instant::now();
 
         if self.wizard.apply_requested {
             self.wizard.apply_requested = false;
@@ -556,8 +658,11 @@ impl eframe::App for ArgusApp {
                     });
                 });
                 ui.separator();
-                self.graph_panel
-                    .show(ui, self.controller.params.guide_rate_arcsec_s as f32);
+                self.graph_panel.show(
+                    ui,
+                    self.controller.params.guide_rate_arcsec_s as f32,
+                    self.controller.params.dec_rate() as f32,
+                );
             });
         self.welcome
             .set_anchor(TourAnchor::Graph, graph_panel.response.rect);
@@ -587,24 +692,30 @@ impl eframe::App for ArgusApp {
             ActiveTab::Hardware => self.show_hardware_tab(ui),
             ActiveTab::AiEngine => self.show_ai_engine_tab(ui),
             ActiveTab::Wizard => {
-                self.wizard
-                    .show(ui, self.looping, self.mount_state.connected);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.wizard
+                        .show(ui, self.looping, self.mount_state.connected);
+                    self.show_calibration_options(ui);
+                    self.show_guiding_assistant(ui);
+                });
             }
-            ActiveTab::Benchmark => self.show_benchmark_tab(ui),
+            ActiveTab::Performance => self.show_performance_tab(ui),
             ActiveTab::PulseLog => self.show_pulse_log_tab(ui),
             ActiveTab::Help => self.show_help_tab(ui),
+            ActiveTab::Cloud => self.show_cloud_tab(ui),
+            ActiveTab::Settings => self.show_settings_tab(ui),
         });
 
         self.show_dark_dialogs(&ctx);
-
-        // Argus Cloud Hub Modal (KI-Modell-Downloader & Opt-In Trainingsdaten-Upload)
-        self.show_cloud_hub_window(&ctx);
+        self.show_uncalibrated_dialog(&ctx);
 
         // Datensammel-Modus: Rückfrage Hochladen / Später / Löschen
         self.show_training_prompt_window(&ctx);
 
         // Willkommens-Tour als oberste Ebene (abgedunkelter Hintergrund + Erklär-Karte)
         self.show_welcome_tour(&ctx);
+        self.profiler
+            .note_ui_ms(t_ui.elapsed().as_secs_f32() * 1000.0);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -613,6 +724,7 @@ impl eframe::App for ArgusApp {
             rec.finish();
         }
         self.phd2_logger.end_session();
+        self.auto_save_mount_profile();
         self.save_config();
     }
 }

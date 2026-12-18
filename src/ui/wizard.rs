@@ -1,3 +1,4 @@
+use crate::control::quick_cal::{cal_slot, BacklashClear, CalDir, ClearStep};
 use crate::hardware::CameraFrame;
 use crate::ui::i18n::{is_de, t};
 use crate::vision::detector::DetectedStar;
@@ -159,6 +160,10 @@ pub struct CalibrationReport {
     pub cal_ra_px_per_s: f64,
     /// Sterngeschwindigkeit während der DEC-Nord-Pulse (px/s, ohne Driftkorrektur; 0 = nicht gemessen).
     pub cal_dec_px_per_s: f64,
+    /// DEC-Spiel vor der Nord-Messung freigeräumt (false: Grenze erreicht, ohne dass sich die Sterne bewegten).
+    pub dec_clear_ok: bool,
+    /// Dafür gesendete Pulszeit nach Nord (ms).
+    pub dec_clear_ms: f64,
 }
 
 impl Default for CalibrationReport {
@@ -187,6 +192,8 @@ impl Default for CalibrationReport {
             pa_error_arcmin: 0.0,
             cal_ra_px_per_s: 0.0,
             cal_dec_px_per_s: 0.0,
+            dec_clear_ok: true,
+            dec_clear_ms: 0.0,
         }
     }
 }
@@ -220,6 +227,9 @@ pub struct CalibrationWizard {
     cal_west_vec: (f64, f64),
     cal_north_vec: (f64, f64),
     cal_south_vec: (f64, f64),
+    /// Freiräumen des DEC-Spiels vor dem ersten Nord-Puls (läuft, bzw. schon erledigt)
+    cal_clear: Option<BacklashClear>,
+    cal_clear_done: bool,
 
     // Phase 4: Periodenfehler (fixe Mindestdauer + adaptives Konvergenz-Lernen)
     pub pe_auto_extend: bool,
@@ -237,46 +247,6 @@ pub struct CalibrationWizard {
     pe_prev_fast_amp: f64,
     pe_prev_slow_amp: f64,
     pe_stable_checks: usize,
-}
-
-/// Ruhebilder ohne Puls am Ende jeder Richtung der Achsen-Kalibrierung. Argus sendet den Puls,
-/// sobald ein Bild ankommt; das nächste Bild belichtet dann oft schon und enthält nur einen Teil
-/// der Bewegung, der Rest landet im übernächsten. Ohne Ruhebild wurde dieser Rest der nächsten
-/// Richtung zugeschlagen: Guide-Rate und Brennweite kamen etwa 10 % zu klein heraus, das
-/// Getriebespiel zu groß (gemessen im Simulator, 1 s Belichtung, 450-ms-Pulse).
-const CAL_SETTLE_FRAMES: usize = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CalDir {
-    East,
-    West,
-    North,
-    South,
-}
-
-impl CalDir {
-    /// Pulse pro Richtung; Süd hat einen mehr, weil zuerst das Getriebespiel aufgebraucht wird.
-    fn pulses(self) -> usize {
-        match self {
-            CalDir::South => 5,
-            _ => 4,
-        }
-    }
-}
-
-/// Ablauf der Achsen-Kalibrierung: je Richtung die Pulse, danach die Ruhebilder. Liefert für
-/// einen Teilschritt (ab 1) die Richtung und den Index darin; Index >= `pulses()` ist ein
-/// Ruhebild. `None` nach dem letzten Teilschritt.
-fn cal_slot(substep: usize) -> Option<(CalDir, usize)> {
-    let mut k = substep.checked_sub(1)?;
-    for dir in [CalDir::East, CalDir::West, CalDir::North, CalDir::South] {
-        let len = dir.pulses() + CAL_SETTLE_FRAMES;
-        if k < len {
-            return Some((dir, k));
-        }
-        k -= len;
-    }
-    None
 }
 
 fn median_f64(vals: &mut [f64]) -> Option<f64> {
@@ -321,6 +291,8 @@ impl CalibrationWizard {
             cal_west_vec: (0.0, 0.0),
             cal_north_vec: (0.0, 0.0),
             cal_south_vec: (0.0, 0.0),
+            cal_clear: None,
+            cal_clear_done: false,
             pe_auto_extend: true,
             pe_max_duration_s: 600.0,
             pe_elapsed_s: 0.0,
@@ -360,6 +332,10 @@ impl CalibrationWizard {
         self.cal_west_vec = (0.0, 0.0);
         self.cal_north_vec = (0.0, 0.0);
         self.cal_south_vec = (0.0, 0.0);
+        self.cal_clear = None;
+        self.cal_clear_done = false;
+        self.report.dec_clear_ok = true;
+        self.report.dec_clear_ms = 0.0;
         self.pe_start_t_s = None;
         self.pe_elapsed_s = 0.0;
         self.pe_confidence = 0.0;
@@ -645,6 +621,31 @@ impl CalibrationWizard {
         let dy = cur.1 - prev.1;
         let p_ms = self.cal_pulse_ms;
 
+        if let Some(clear) = self.cal_clear.as_mut() {
+            // DEC-Spiel freiräumen: diese Bewegung zählt nicht zur Messung
+            match clear.feed(cur) {
+                ClearStep::Pulse => {
+                    self.status_msg = Self::clear_status(clear.sent(), clear.max_pulses());
+                    return Some(WizardPulse { ra_dir: None, ra_ms: 0, dec_dir: Some(0), dec_ms: p_ms });
+                }
+                ClearStep::Wait => {
+                    self.status_msg = t(
+                        "Phase 3/4: waiting for the mount to settle...",
+                        "Phase 3/4: Montierung kommt zur Ruhe...",
+                    )
+                    .into();
+                    return None;
+                }
+                ClearStep::Done => {
+                    self.report.dec_clear_ok = clear.cleared();
+                    self.report.dec_clear_ms = clear.sent_ms() as f64;
+                    self.cal_clear = None;
+                    self.cal_clear_done = true;
+                    return self.cal_slot_action(plate_scale, mount_dec_deg, mount_pier_side);
+                }
+            }
+        }
+
         // Bewegung dem Abschnitt zuordnen, zu dem das Bild gehört. Die Ruhebilder am Ende eines
         // Abschnitts zählen mit: Sie enthalten den Rest des letzten Pulses.
         let target = match cal_slot(self.cal_substep).map(|(dir, _)| dir) {
@@ -661,6 +662,37 @@ impl CalibrationWizard {
 
         self.cal_substep += 1;
 
+        if cal_slot(self.cal_substep) == Some((CalDir::North, 0)) && !self.cal_clear_done {
+            // Schwelle: halber RA-Schritt, mindestens 3 sigma des gemessenen Seeings (quer zur
+            // RA-Achse, als Abstand zum Startpunkt) und 0.5 px
+            let jitter_px = self.report.seeing_jitter_arcsec / plate_scale.max(1e-3);
+            let floor = (3.0 * std::f64::consts::SQRT_2 * jitter_px).max(0.5);
+            let mut clear = BacklashClear::new(self.cal_east_vec, self.cal_west_vec, p_ms, floor);
+            let step = clear.feed(cur);
+            debug_assert_eq!(step, ClearStep::Pulse);
+            self.status_msg = Self::clear_status(clear.sent(), clear.max_pulses());
+            self.cal_clear = Some(clear);
+            return Some(WizardPulse { ra_dir: None, ra_ms: 0, dec_dir: Some(0), dec_ms: p_ms });
+        }
+        self.cal_slot_action(plate_scale, mount_dec_deg, mount_pier_side)
+    }
+
+    fn clear_status(sent: usize, max: usize) -> String {
+        if is_de() {
+            format!("Phase 3/4: DEC-Getriebespiel freiräumen (Nord {sent}/max. {max})...")
+        } else {
+            format!("Phase 3/4: clearing DEC backlash (North {sent}/max. {max})...")
+        }
+    }
+
+    /// Puls, Ruhebild oder Auswertung für den aktuellen Teilschritt der Achsen-Kalibrierung.
+    fn cal_slot_action(
+        &mut self,
+        plate_scale: f64,
+        mount_dec_deg: f64,
+        mount_pier_side: i32,
+    ) -> Option<WizardPulse> {
+        let p_ms = self.cal_pulse_ms;
         match cal_slot(self.cal_substep) {
             Some((dir, i)) if i < dir.pulses() => {
                 let (n, total) = (i + 1, dir.pulses());
@@ -1106,7 +1138,7 @@ impl CalibrationWizard {
                     .text(t("PE min scan (s)", "PE-Mindestscan (s)")),
             );
             ui.add(
-                egui::Slider::new(&mut self.cal_pulse_ms, 200..=1000)
+                egui::Slider::new(&mut self.cal_pulse_ms, 200..=2000)
                     .step_by(50.0)
                     .text(t("Calibration pulse (ms)", "Kalibrier-Puls (ms)")),
             );
@@ -1280,6 +1312,24 @@ impl CalibrationWizard {
                     )
                 });
                 ui.end_row();
+                if !self.report.dec_clear_ok {
+                    ui.label("");
+                    ui.colored_label(
+                        egui::Color32::from_rgb(229, 192, 123),
+                        if is_de() {
+                            format!(
+                                "DEC-Spiel nach {:.0} ms Nord-Pulsen nicht freigeräumt: DEC-Rate und Spiel können zu klein sein. DEC-Verbindung prüfen oder längere Pulse wählen.",
+                                self.report.dec_clear_ms
+                            )
+                        } else {
+                            format!(
+                                "DEC backlash not cleared after {:.0} ms of North pulses: DEC rate and backlash may be too low. Check the DEC connection or use longer pulses.",
+                                self.report.dec_clear_ms
+                            )
+                        },
+                    );
+                    ui.end_row();
+                }
 
                 ui.strong(t("4. Periodic Error (PPEC)", "4. Periodenfehler (PPEC)"));
                 let fast_status = if self.report.fast_pe_valid {
@@ -1484,15 +1534,16 @@ mod tests {
 
     /// Achsen-Kalibrierung mit verzögert ankommender Bewegung: 60 % eines Pulses landen im
     /// nächsten Bild, 40 % im übernächsten (so verhielt sich der Simulator bei 1 s Belichtung).
-    /// Guide-Geschwindigkeit und Getriebespiel müssen trotzdem stimmen.
-    fn run_mount_cal_with_lag(backlash_ms: f64) -> CalibrationReport {
+    /// Guide-Geschwindigkeit und Getriebespiel müssen trotzdem stimmen. DEC-Spiel: bei jedem
+    /// Richtungswechsel gehen `backlash_ms` Pulszeit verloren; `gear_south`: lief zuletzt nach Süd.
+    fn run_mount_cal_with_lag(backlash_ms: f64, gear_south: bool) -> CalibrationReport {
         let (ra_px_per_pulse, dec_px_per_pulse, pulse_ms) = (2.0, 1.5, 450.0);
         let base = [(100.0_f32, 100.0_f32), (300.0, 220.0), (520.0, 140.0), (240.0, 400.0)];
         let mut w = CalibrationWizard::new();
         w.cal_pulse_ms = pulse_ms as u32;
         w.phase = WizardPhase::MountCal;
         let (mut pos, mut next, mut after) = ((0.0_f64, 0.0_f64), (0.0, 0.0), (0.0, 0.0));
-        let mut backlash_left = backlash_ms;
+        let (mut engaged, mut slack) = (if gear_south { 1u8 } else { 0u8 }, 0.0_f64);
         for _ in 0..200 {
             if w.phase != WizardPhase::MountCal {
                 break;
@@ -1516,14 +1567,15 @@ mod tests {
                     Some(3) => mv.0 -= ra_px_per_pulse,
                     _ => {}
                 }
-                match p.dec_dir {
-                    Some(0) => mv.1 += dec_px_per_pulse,
-                    Some(1) => {
-                        let lost = backlash_left.min(pulse_ms);
-                        backlash_left -= lost;
-                        mv.1 -= dec_px_per_pulse * (pulse_ms - lost) / pulse_ms;
+                if let Some(d) = p.dec_dir {
+                    if d != engaged {
+                        engaged = d;
+                        slack = backlash_ms;
                     }
-                    _ => {}
+                    let lost = slack.min(pulse_ms);
+                    slack -= lost;
+                    let eff = dec_px_per_pulse * (pulse_ms - lost) / pulse_ms;
+                    mv.1 += if d == 0 { eff } else { -eff };
                 }
             }
             pos = (pos.0 + next.0, pos.1 + next.1);
@@ -1536,15 +1588,34 @@ mod tests {
 
     #[test]
     fn mount_cal_is_robust_against_frame_lag() {
-        let rep = run_mount_cal_with_lag(0.0);
+        let rep = run_mount_cal_with_lag(0.0, false);
         let ra_expected = 2.0 / 0.45;
         let dec_expected = 1.5 / 0.45;
         assert!((rep.cal_ra_px_per_s / ra_expected - 1.0).abs() < 0.01, "ra {}", rep.cal_ra_px_per_s);
         assert!((rep.cal_dec_px_per_s / dec_expected - 1.0).abs() < 0.01, "dec {}", rep.cal_dec_px_per_s);
         assert!(rep.dec_backlash_ms < 10.0, "backlash {}", rep.dec_backlash_ms);
 
-        let rep_bl = run_mount_cal_with_lag(450.0);
+        let rep_bl = run_mount_cal_with_lag(450.0, false);
         assert!((rep_bl.dec_backlash_ms - 450.0).abs() < 10.0, "backlash {}", rep_bl.dec_backlash_ms);
+    }
+
+    #[test]
+    fn mount_cal_clears_dec_backlash_before_north() {
+        // Getriebe lief zuletzt nach Süd: ohne Freiräumen verschluckt das Spiel die ersten Nord-Pulse,
+        // bei 900 ms die Hälfte der Nord-Strecke. DEC-Rate und Spiel müssen trotzdem stimmen.
+        let dec_expected = 1.5 / 0.45;
+        for bl in [450.0, 900.0] {
+            let rep = run_mount_cal_with_lag(bl, true);
+            assert!(rep.dec_clear_ok, "backlash {bl}");
+            assert!(rep.dec_clear_ms >= bl, "backlash {bl}: cleared after {} ms", rep.dec_clear_ms);
+            assert!(
+                (rep.cal_dec_px_per_s / dec_expected - 1.0).abs() < 0.01,
+                "backlash {bl}: dec {}",
+                rep.cal_dec_px_per_s
+            );
+            assert!((rep.dec_backlash_ms - bl).abs() < 10.0, "backlash {bl}: measured {}", rep.dec_backlash_ms);
+            assert!(rep.matrix.north_unit.1 > 0.999, "north {:?}", rep.matrix.north_unit);
+        }
     }
 
     #[test]

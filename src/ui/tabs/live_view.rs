@@ -8,6 +8,8 @@ use eframe::egui;
 
 impl ArgusApp {
     pub(in crate::ui) fn show_live_view_tab(&mut self, ui: &mut egui::Ui) {
+        // Helligkeit / Glättung / Stretch sofort anwenden, nicht erst beim nächsten Kamerabild
+        self.viewport.refresh_if_settings_changed(ui.ctx());
         let patch = self
             .model_mgr
             .active_manifest()

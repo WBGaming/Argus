@@ -215,14 +215,24 @@ fn candidate_library_paths() -> Vec<PathBuf> {
 
 fn load_sdk_from(path: &Path) -> Result<AsiSdk> {
     unsafe {
-        let lib = Library::new(path)
-            .with_context(|| format!("Konnte ZWO SDK '{}' nicht laden", path.display()))?;
+        let lib = Library::new(path).with_context(|| {
+            crate::ui::i18n::l10n!(
+                "Could not load ZWO SDK '{}'",
+                "Konnte ZWO SDK '{}' nicht laden",
+                path.display()
+            )
+        })?;
 
         macro_rules! sym {
             ($name:literal, $ty:ty) => {{
-                let s: libloading::Symbol<'_, $ty> = lib
-                    .get($name)
-                    .with_context(|| format!("Symbol {:?} fehlt in {}", $name, path.display()))?;
+                let s: libloading::Symbol<'_, $ty> = lib.get($name).with_context(|| {
+                    crate::ui::i18n::l10n!(
+                        "Symbol {:?} missing in {}",
+                        "Symbol {:?} fehlt in {}",
+                        $name,
+                        path.display()
+                    )
+                })?;
                 *s
             }};
         }
@@ -286,8 +296,7 @@ fn get_sdk() -> Result<Arc<AsiSdk>> {
                 }
             }
         }
-        Err(format!(
-            "64-Bit ZWO ASICamera2.dll nicht gefunden. Bitte 'ASICamera2.dll' (x64) aus dem ZWO SDK oder N.I.N.A./ASIStudio neben argus.exe oder in 'drivers/' ablegen. ({last_err})"
+        Err(crate::ui::i18n::l10n!("64-bit ZWO ASICamera2.dll not found. Place 'ASICamera2.dll' (x64) from the ZWO SDK or N.I.N.A./ASIStudio next to argus.exe or in 'drivers/'. ({last_err})", "64-Bit ZWO ASICamera2.dll nicht gefunden. Bitte 'ASICamera2.dll' (x64) aus dem ZWO SDK oder N.I.N.A./ASIStudio neben argus.exe oder in 'drivers/' ablegen. ({last_err})"
         ))
     });
 
@@ -299,8 +308,16 @@ fn get_sdk() -> Result<Arc<AsiSdk>> {
 
 pub fn sdk_status_label() -> String {
     match get_sdk() {
-        Ok(sdk) => format!("ZWO SDK geladen ({})", sdk.loaded_from),
-        Err(_) => "ASICamera2.dll (x64) nicht gefunden — neben argus.exe oder in drivers/ ablegen".into(),
+        Ok(sdk) => crate::ui::i18n::l10n!(
+            "ZWO SDK loaded ({})",
+            "ZWO SDK geladen ({})",
+            sdk.loaded_from
+        ),
+        Err(_) => crate::ui::i18n::t(
+            "ASICamera2.dll (x64) not found, place it next to argus.exe or in drivers/",
+            "ASICamera2.dll (x64) nicht gefunden — neben argus.exe oder in drivers/ ablegen",
+        )
+        .into(),
     }
 }
 
@@ -406,13 +423,18 @@ impl ZwoAsiCamera {
     }
 
     fn apply_roi_and_binning(&mut self, bin: u16) -> Result<(usize, usize, u16)> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ZWO SDK nicht initialisiert"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO SDK not initialized",
+                "ZWO SDK nicht initialisiert"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not open",
+                "ZWO Kamera nicht geöffnet"
+            ))
+        })?;
 
         let eff_bin = if self.supports_bin(bin) { bin } else { 1 };
         // ZWO-Hardware-Pflicht: Breite durch 8 teilbar, Höhe durch 2 teilbar!
@@ -440,10 +462,11 @@ impl ZwoAsiCamera {
             )
         };
         if rc != ASI_SUCCESS {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "ASISetROIFormat({eff_w}x{eff_h}, bin={eff_bin}) failed: {} ({rc})",
                 "ASISetROIFormat({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen: {} ({rc})",
                 asi_err_name(rc)
-            ));
+            )));
         }
         let _ = unsafe { (sdk.set_start_pos)(cid, 0, 0) };
         Ok((eff_w, eff_h, eff_bin))
@@ -458,9 +481,10 @@ impl CameraBackend for ZwoAsiCamera {
             unsafe { (sdk.get_num_cameras)() }
         };
         if num <= 0 {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "No ZWO ASI camera found on USB (ASI120MM / 290MM / 220MM connected?).",
                 "Keine ZWO ASI Kamera per USB gefunden (ASI120MM / 290MM / 220MM angeschlossen?)."
-            ));
+            )));
         }
         let idx = (self.camera_index as c_int).min(num - 1);
         let mut prop = AsiCameraInfo::default();
@@ -468,27 +492,30 @@ impl CameraBackend for ZwoAsiCamera {
             let _g = sdk.io_lock.lock().ok();
             let rc = unsafe { (sdk.get_camera_property)(&mut prop, idx) };
             if rc != ASI_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASIGetCameraProperty({idx}) failed: {} ({rc})",
                     "ASIGetCameraProperty({idx}) fehlgeschlagen: {} ({rc})",
                     asi_err_name(rc)
-                ));
+                )));
             }
             let rc_open = unsafe { (sdk.open_camera)(prop.camera_id) };
             if rc_open != ASI_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASIOpenCamera({}) failed: {} ({rc_open})",
                     "ASIOpenCamera({}) fehlgeschlagen: {} ({rc_open})",
                     prop.camera_id,
                     asi_err_name(rc_open)
-                ));
+                )));
             }
             let rc_init = unsafe { (sdk.init_camera)(prop.camera_id) };
             if rc_init != ASI_SUCCESS {
                 let _ = unsafe { (sdk.close_camera)(prop.camera_id) };
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASIInitCamera({}) failed: {} ({rc_init})",
                     "ASIInitCamera({}) fehlgeschlagen: {} ({rc_init})",
                     prop.camera_id,
                     asi_err_name(rc_init)
-                ));
+                )));
             }
         }
 
@@ -518,11 +545,11 @@ impl CameraBackend for ZwoAsiCamera {
                             let _ = unsafe {
                                 (sdk.set_control_value)(cid, ASI_BANDWIDTHOVERLOAD, safe_bw, 0)
                             };
-                        } else if caps.control_type == ASI_HIGH_SPEED_MODE
-                            && caps.is_writable != 0
+                        } else if caps.control_type == ASI_HIGH_SPEED_MODE && caps.is_writable != 0
                         {
                             // 12-Bit voller Dynamikumfang statt 10-Bit High-Speed-Kompression
-                            let _ = unsafe { (sdk.set_control_value)(cid, ASI_HIGH_SPEED_MODE, 0, 0) };
+                            let _ =
+                                unsafe { (sdk.set_control_value)(cid, ASI_HIGH_SPEED_MODE, 0, 0) };
                         } else if caps.control_type == ASI_OFFSET && caps.is_writable != 0 {
                             let _ = unsafe {
                                 (sdk.set_control_value)(cid, ASI_OFFSET, caps.default_value, 0)
@@ -579,7 +606,11 @@ impl CameraBackend for ZwoAsiCamera {
             driver_label: format!(
                 "ZWO Native ({}, {})",
                 if self.use_raw16 { "RAW16" } else { "RAW8" },
-                if prop.is_usb3_camera != 0 { "USB3" } else { "USB2" }
+                if prop.is_usb3_camera != 0 {
+                    "USB3"
+                } else {
+                    "USB2"
+                }
             ),
             width: eff_w,
             height: eff_h,
@@ -594,8 +625,11 @@ impl CameraBackend for ZwoAsiCamera {
             sensor_temp_c,
             can_pulse_guide: prop.st4_port != 0,
             is_color: prop.is_color_cam != 0,
-            adc_bits: u8::try_from(prop.bit_depth).ok().filter(|b| (8..=16).contains(b)),
-            e_per_adu: (prop.elec_per_adu.is_finite() && prop.elec_per_adu > 0.0).then_some(prop.elec_per_adu),
+            adc_bits: u8::try_from(prop.bit_depth)
+                .ok()
+                .filter(|b| (8..=16).contains(b)),
+            e_per_adu: (prop.elec_per_adu.is_finite() && prop.elec_per_adu > 0.0)
+                .then_some(prop.elec_per_adu),
             // Laut ZWO-SDK der Wert bei Gain 0 in nativen ADU; bei Gain g (0,1 dB) gilt e0 / 10^(g/200)
             e_per_adu_note: "zwo: gain 0, native ADU",
         };
@@ -627,22 +661,28 @@ impl CameraBackend for ZwoAsiCamera {
         if duration_ms == 0 || direction > 3 {
             return Ok(());
         }
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not connected",
+                "ZWO Kamera nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not open",
+                "ZWO Kamera nicht geöffnet"
+            ))
+        })?;
 
         {
             let _g = sdk.io_lock.lock().ok();
             let rc = unsafe { (sdk.pulse_guide_on)(cid, direction as c_int) };
             if rc != ASI_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASIPulseGuideOn({direction}) failed: {} ({rc})",
                     "ASIPulseGuideOn({direction}) fehlgeschlagen: {} ({rc})",
                     asi_err_name(rc)
-                ));
+                )));
             }
         }
 
@@ -674,17 +714,25 @@ impl CameraBackend for ZwoAsiCamera {
             info.pixel_size_um = base_px * eff_bin as f64;
             return Ok(info.clone());
         }
-        Err(anyhow!("ZWO Kamera nicht verbunden"))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "ZWO camera not connected",
+            "ZWO Kamera nicht verbunden"
+        )))
     }
 
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not connected",
+                "ZWO Kamera nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not open",
+                "ZWO Kamera nicht geöffnet"
+            ))
+        })?;
         let clamped = if let Some(ref info) = self.info {
             match (info.gain_min, info.gain_max) {
                 (Some(lo), Some(hi)) => gain.clamp(lo, hi),
@@ -696,10 +744,11 @@ impl CameraBackend for ZwoAsiCamera {
         let _g = sdk.io_lock.lock().ok();
         let rc = unsafe { (sdk.set_control_value)(cid, ASI_GAIN, clamped as c_long, 0) };
         if rc != ASI_SUCCESS {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "ASISetControlValue(GAIN={clamped}) failed: {} ({rc})",
                 "ASISetControlValue(GAIN={clamped}) fehlgeschlagen: {} ({rc})",
                 asi_err_name(rc)
-            ));
+            )));
         }
         if let Some(info) = self.info.as_mut() {
             info.gain = Some(clamped);
@@ -713,14 +762,14 @@ impl CameraBackend for ZwoAsiCamera {
         let _g = sdk.io_lock.lock().ok();
         let mut t_val: c_long = 0;
         let mut is_auto: c_int = 0;
-        let t = if unsafe {
-            (sdk.get_control_value)(cid, ASI_TEMPERATURE, &mut t_val, &mut is_auto)
-        } == ASI_SUCCESS
-        {
-            Some(t_val as f64 / 10.0)
-        } else {
-            None
-        };
+        let t =
+            if unsafe { (sdk.get_control_value)(cid, ASI_TEMPERATURE, &mut t_val, &mut is_auto) }
+                == ASI_SUCCESS
+            {
+                Some(t_val as f64 / 10.0)
+            } else {
+                None
+            };
         if let Some(info) = self.info.as_mut() {
             info.sensor_temp_c = t;
         }
@@ -728,35 +777,47 @@ impl CameraBackend for ZwoAsiCamera {
     }
 
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("ZWO Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not connected",
+                "ZWO Kamera nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera not open",
+                "ZWO Kamera nicht geöffnet"
+            ))
+        })?;
         let (width, height, max_adu) = self
             .info
             .as_ref()
             .map(|i| (i.width, i.height, i.max_adu))
-            .ok_or_else(|| anyhow!("ZWO Kamera-Info fehlt"))?;
+            .ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ZWO camera info missing",
+                "ZWO Kamera-Info fehlt"
+            ))
+        })?;
 
         let exp_us = (exposure_s * 1_000_000.0).round().clamp(32.0, 60_000_000.0) as c_long;
         {
             let _g = sdk.io_lock.lock().ok();
             let rc_exp = unsafe { (sdk.set_control_value)(cid, ASI_EXPOSURE, exp_us, 0) };
             if rc_exp != ASI_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASISetControlValue(EXPOSURE) failed: {} ({rc_exp})",
                     "ASISetControlValue(EXPOSURE) fehlgeschlagen: {} ({rc_exp})",
                     asi_err_name(rc_exp)
-                ));
+                )));
             }
             let rc_start = unsafe { (sdk.start_exposure)(cid, 0) };
             if rc_start != ASI_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASIStartExposure failed: {} ({rc_start})",
                     "ASIStartExposure fehlgeschlagen: {} ({rc_start})",
                     asi_err_name(rc_start)
-                ));
+                )));
             }
         }
 
@@ -767,10 +828,11 @@ impl CameraBackend for ZwoAsiCamera {
                 let mut st: c_int = ASI_EXP_WORKING;
                 let rc = unsafe { (sdk.get_exp_status)(cid, &mut st) };
                 if rc != ASI_SUCCESS {
-                    return Err(anyhow!(
+                    return Err(anyhow!(crate::ui::i18n::l10n!(
+                        "ASIGetExpStatus failed: {} ({rc})",
                         "ASIGetExpStatus fehlgeschlagen: {} ({rc})",
                         asi_err_name(rc)
-                    ));
+                    )));
                 }
                 st
             };
@@ -778,11 +840,17 @@ impl CameraBackend for ZwoAsiCamera {
                 break;
             }
             if status == ASI_EXP_FAILED {
-                return Err(anyhow!("ZWO Belichtung fehlgeschlagen (ASI_EXP_FAILED)"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ZWO exposure failed (ASI_EXP_FAILED)",
+                    "ZWO Belichtung fehlgeschlagen (ASI_EXP_FAILED)"
+                )));
             }
             if Instant::now() > deadline {
                 self.abort_exposure();
-                return Err(anyhow!("ZWO Timeout beim Warten auf Belichtungsende"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ZWO timeout waiting for end of exposure",
+                    "ZWO Timeout beim Warten auf Belichtungsende"
+                )));
             }
             thread::sleep(Duration::from_millis(8));
         }
@@ -793,14 +861,14 @@ impl CameraBackend for ZwoAsiCamera {
         let mut raw = vec![0u8; n_px * bytes_per_px];
         {
             let _g = sdk.io_lock.lock().ok();
-            let rc = unsafe {
-                (sdk.get_data_after_exp)(cid, raw.as_mut_ptr(), raw.len() as c_long)
-            };
+            let rc =
+                unsafe { (sdk.get_data_after_exp)(cid, raw.as_mut_ptr(), raw.len() as c_long) };
             if rc != ASI_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASIGetDataAfterExp failed: {} ({rc})",
                     "ASIGetDataAfterExp fehlgeschlagen: {} ({rc})",
                     asi_err_name(rc)
-                ));
+                )));
             }
         }
         let readout_ms = t_read.elapsed().as_secs_f32() * 1000.0;

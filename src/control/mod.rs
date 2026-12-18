@@ -4,3 +4,8 @@ pub mod corrector;
 pub mod guidelog;
 pub mod calib_health;
 pub mod focal_check;
+pub mod quick_cal;
+pub mod dec_gate;
+pub mod backlash;
+pub mod calib_check;
+pub mod assistant;

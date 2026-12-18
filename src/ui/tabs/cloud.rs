@@ -1,4 +1,4 @@
-//! Fenster "Argus Cloud Hub": Modell-Downloader und Opt-In-Trainingsdaten-Upload.
+//! Tab "Argus Cloud": Modell-Downloader und Opt-In-Trainingsdaten-Upload.
 
 use crate::cloud::{
     LocalModelStatus, check_local_model_status, spawn_download_models, spawn_fetch_manifest,
@@ -10,25 +10,19 @@ use eframe::egui;
 use std::path::{Path, PathBuf};
 
 impl ArgusApp {
-    /// Modales Fenster für den Argus Cloud Hub (KI-Modell-Downloader + Opt-In Trainings-Telemetrie).
-    pub(in crate::ui) fn show_cloud_hub_window(&mut self, ctx: &egui::Context) {
-        if !self.show_cloud_window {
-            return;
-        }
-        let mut open = self.show_cloud_window;
+    /// Cloud-Tab: Argus-Update, KI-Modell-Downloader und Opt-In-Trainingsdaten-Upload.
+    pub(in crate::ui) fn show_cloud_tab(&mut self, ui: &mut egui::Ui) {
         let snapshot = self.cloud_hub.lock().unwrap().clone();
         let models_dir = Path::new("models");
 
-        egui::Window::new(t(
-            "☁ Argus Cloud — AI Models & Telemetry",
-            "☁ Argus Cloud — KI-Modelle & Telemetrie",
-        ))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .vscroll(true)
-            .default_width(640.0)
-            .show(ctx, |ui| {
+        ui.heading(t(
+            "Argus Cloud: AI Models & Telemetry",
+            "Argus Cloud: KI-Modelle & Telemetrie",
+        ));
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
                 // --- Sektion 0: Argus-Update (signiert, nur auf Klick) ---
                 self.show_app_update_section(ui);
                 ui.add_space(10.0);
@@ -327,7 +321,5 @@ impl ArgusApp {
                 // --- Sektion 3: Datensammel-Modus (alle Sterne, jedes Bild, volle Annotation) ---
                 self.show_training_mode_section(ui, snapshot.is_uploading_training, snapshot.progress);
             });
-
-        self.show_cloud_window = open;
     }
 }

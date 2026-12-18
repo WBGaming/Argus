@@ -8,3 +8,4 @@ mod nina;
 mod dark_scan;
 mod frame_overlays;
 pub(in crate::ui) mod guiding_step;
+mod quick_cal;

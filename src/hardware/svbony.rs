@@ -12,7 +12,6 @@ use std::time::Instant;
 
 const SVB_SUCCESS: c_int = 0;
 const SVB_FALSE: c_int = 0;
-const SVB_TRUE: c_int = 1;
 
 const SVB_IMG_RAW8: c_int = 0;
 const SVB_IMG_RAW16: c_int = 4;
@@ -195,8 +194,12 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         paths.push(PathBuf::from("libSVBCameraSDK.so"));
         paths.push(PathBuf::from("/usr/lib/libSVBCameraSDK.so"));
         paths.push(PathBuf::from("/usr/local/lib/libSVBCameraSDK.so"));
-        paths.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/libSVBCameraSDK.so"));
-        paths.push(PathBuf::from("/usr/lib/aarch64-linux-gnu/libSVBCameraSDK.so"));
+        paths.push(PathBuf::from(
+            "/usr/lib/x86_64-linux-gnu/libSVBCameraSDK.so",
+        ));
+        paths.push(PathBuf::from(
+            "/usr/lib/aarch64-linux-gnu/libSVBCameraSDK.so",
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -213,19 +216,32 @@ fn candidate_library_paths() -> Vec<PathBuf> {
 
 fn load_sdk_from(path: &Path) -> Result<SvbSdk> {
     unsafe {
-        let lib = Library::new(path)
-            .with_context(|| format!("Konnte SVBONY SDK '{}' nicht laden", path.display()))?;
+        let lib = Library::new(path).with_context(|| {
+            crate::ui::i18n::l10n!(
+                "Could not load SVBONY SDK '{}'",
+                "Konnte SVBONY SDK '{}' nicht laden",
+                path.display()
+            )
+        })?;
 
         macro_rules! sym {
             ($name:literal, $ty:ty) => {{
-                let s: libloading::Symbol<'_, $ty> = lib
-                    .get($name)
-                    .with_context(|| format!("Symbol {:?} fehlt in {}", $name, path.display()))?;
+                let s: libloading::Symbol<'_, $ty> = lib.get($name).with_context(|| {
+                    crate::ui::i18n::l10n!(
+                        "Symbol {:?} missing in {}",
+                        "Symbol {:?} fehlt in {}",
+                        $name,
+                        path.display()
+                    )
+                })?;
                 *s
             }};
         }
 
-        let set_mode = lib.get::<FnSetCameraMode>(b"SVBSetCameraMode\0").ok().map(|s| *s);
+        let set_mode = lib
+            .get::<FnSetCameraMode>(b"SVBSetCameraMode\0")
+            .ok()
+            .map(|s| *s);
         let soft_trigger = lib
             .get::<FnSendSoftTrigger>(b"SVBSendSoftTrigger\0")
             .ok()
@@ -280,7 +296,8 @@ fn get_sdk() -> Result<Arc<SvbSdk>> {
                 Err(e) => last_err = format!("{e:#}"),
             }
         }
-        Err(format!(
+        Err(crate::ui::i18n::l10n!(
+            "SVBCameraSDK.dll / libSVBCameraSDK.so not found ({last_err})",
             "SVBCameraSDK.dll / libSVBCameraSDK.so nicht gefunden ({last_err})"
         ))
     });
@@ -363,13 +380,18 @@ impl SvbonyCamera {
     }
 
     fn apply_roi_and_bin(&mut self, bin: u16) -> Result<(usize, usize, u16)> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("SVBONY SDK nicht initialisiert"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("SVBONY Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY SDK not initialized",
+                "SVBONY SDK nicht initialisiert"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY camera not open",
+                "SVBONY Kamera nicht geöffnet"
+            ))
+        })?;
 
         let bins = parse_bins(&self.prop.supported_bins);
         let eff_bin = if bins.contains(&bin) {
@@ -393,20 +415,13 @@ impl SvbonyCamera {
             let _ = unsafe { (sdk.stop_cap)(cid) };
             self.capturing = false;
         }
-        let rc = unsafe {
-            (sdk.set_roi)(
-                cid,
-                0,
-                0,
-                eff_w as c_int,
-                eff_h as c_int,
-                eff_bin as c_int,
-            )
-        };
+        let rc =
+            unsafe { (sdk.set_roi)(cid, 0, 0, eff_w as c_int, eff_h as c_int, eff_bin as c_int) };
         if rc != SVB_SUCCESS {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "SVBSetROIFormat({eff_w}x{eff_h}, bin={eff_bin}) failed (rc={rc})",
                 "SVBSetROIFormat({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen (rc={rc})"
-            ));
+            )));
         }
         let _ = unsafe { (sdk.set_img_type)(cid, img_type) };
         let rc_cap = unsafe { (sdk.start_cap)(cid) };
@@ -424,26 +439,36 @@ impl CameraBackend for SvbonyCamera {
             let _g = sdk.io_lock.lock().ok();
             let count = unsafe { (sdk.get_num)() };
             if count <= 0 {
-                return Err(anyhow!("Keine SVBONY-Kamera per USB gefunden."));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "No SVBONY camera found on USB.",
+                    "Keine SVBONY-Kamera per USB gefunden."
+                )));
             }
             let idx = (self.camera_index as c_int).min(count - 1);
             let mut info_s = SvbCameraInfo::default();
             let rc = unsafe { (sdk.get_info)(&mut info_s, idx) };
             if rc != SVB_SUCCESS {
-                return Err(anyhow!("SVBGetCameraInfo({idx}) fehlgeschlagen (rc={rc})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "SVBGetCameraInfo({idx}) failed (rc={rc})",
+                    "SVBGetCameraInfo({idx}) fehlgeschlagen (rc={rc})"
+                )));
             }
             let rc_open = unsafe { (sdk.open)(info_s.camera_id) };
             if rc_open != SVB_SUCCESS {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "SVBOpenCamera({}) failed (rc={rc_open})",
                     "SVBOpenCamera({}) fehlgeschlagen (rc={rc_open})",
                     info_s.camera_id
-                ));
+                )));
             }
             let mut p = SvbCameraProperty::default();
             let rc_p = unsafe { (sdk.get_prop)(info_s.camera_id, &mut p) };
             if rc_p != SVB_SUCCESS {
                 let _ = unsafe { (sdk.close)(info_s.camera_id) };
-                return Err(anyhow!("SVBGetCameraProperty fehlgeschlagen (rc={rc_p})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "SVBGetCameraProperty failed (rc={rc_p})",
+                    "SVBGetCameraProperty fehlgeschlagen (rc={rc_p})"
+                )));
             }
             (info_s, p)
         };
@@ -466,7 +491,12 @@ impl CameraBackend for SvbonyCamera {
                             gain_max = Some(caps.max_value as i32);
                         } else if caps.control_type == SVB_BLACK_LEVEL && caps.is_writable != 0 {
                             let _ = unsafe {
-                                (sdk.set_ctrl_val)(cid, SVB_BLACK_LEVEL, caps.default_value, SVB_FALSE)
+                                (sdk.set_ctrl_val)(
+                                    cid,
+                                    SVB_BLACK_LEVEL,
+                                    caps.default_value,
+                                    SVB_FALSE,
+                                )
                             };
                         } else if caps.control_type == SVB_FRAME_SPEED_MODE && caps.is_writable != 0
                         {
@@ -557,7 +587,9 @@ impl CameraBackend for SvbonyCamera {
             sensor_temp_c: temp_c,
             can_pulse_guide: can_st4,
             is_color: prop.is_color_cam != 0,
-            adc_bits: u8::try_from(prop.max_bit_depth).ok().filter(|b| (8..=16).contains(b)),
+            adc_bits: u8::try_from(prop.max_bit_depth)
+                .ok()
+                .filter(|b| (8..=16).contains(b)),
             e_per_adu: None,
             e_per_adu_note: "",
         };
@@ -581,21 +613,32 @@ impl CameraBackend for SvbonyCamera {
         if duration_ms == 0 || direction > 3 {
             return Ok(());
         }
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("SVBONY nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("SVBONY nicht geöffnet"))?;
-        let guide_fn = sdk
-            .pulse_guide
-            .ok_or_else(|| anyhow!("SVBONY SDK unterstützt SVBPulseGuide nicht"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY not connected",
+                "SVBONY nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY not open",
+                "SVBONY nicht geöffnet"
+            ))
+        })?;
+        let guide_fn = sdk.pulse_guide.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY SDK does not support SVBPulseGuide",
+                "SVBONY SDK unterstützt SVBPulseGuide nicht"
+            ))
+        })?;
         let dur = duration_ms.min(5000) as c_int;
         let _g = sdk.io_lock.lock().ok();
         let rc = unsafe { guide_fn(cid, direction as c_int, dur) };
         if rc != SVB_SUCCESS {
-            return Err(anyhow!("SVBPulseGuide(dir={direction}, {dur}ms) fehlgeschlagen (rc={rc})"));
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "SVBPulseGuide(dir={direction}, {dur}ms) failed (rc={rc})",
+                "SVBPulseGuide(dir={direction}, {dur}ms) fehlgeschlagen (rc={rc})"
+            )));
         }
         Ok(())
     }
@@ -611,17 +654,25 @@ impl CameraBackend for SvbonyCamera {
             info.pixel_size_um = self.base_pixel_um * eff_bin as f64;
             return Ok(info.clone());
         }
-        Err(anyhow!("SVBONY nicht verbunden"))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "SVBONY not connected",
+            "SVBONY nicht verbunden"
+        )))
     }
 
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("SVBONY nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("SVBONY nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY not connected",
+                "SVBONY nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY not open",
+                "SVBONY nicht geöffnet"
+            ))
+        })?;
         let clamped = if let Some(ref info) = self.info {
             match (info.gain_min, info.gain_max) {
                 (Some(lo), Some(hi)) => gain.clamp(lo, hi),
@@ -633,7 +684,10 @@ impl CameraBackend for SvbonyCamera {
         let _g = sdk.io_lock.lock().ok();
         let rc = unsafe { (sdk.set_ctrl_val)(cid, SVB_GAIN, clamped as c_long, SVB_FALSE) };
         if rc != SVB_SUCCESS {
-            return Err(anyhow!("SVBSetControlValue(GAIN={clamped}) fehlgeschlagen (rc={rc})"));
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "SVBSetControlValue(GAIN={clamped}) failed (rc={rc})",
+                "SVBSetControlValue(GAIN={clamped}) fehlgeschlagen (rc={rc})"
+            )));
         }
         if let Some(info) = self.info.as_mut() {
             info.gain = Some(clamped);
@@ -647,14 +701,14 @@ impl CameraBackend for SvbonyCamera {
         let _g = sdk.io_lock.lock().ok();
         let mut tv: c_long = 0;
         let mut is_auto = SVB_FALSE;
-        let t = if unsafe {
-            (sdk.get_ctrl_val)(cid, SVB_CURRENT_TEMPERATURE, &mut tv, &mut is_auto)
-        } == SVB_SUCCESS
-        {
-            Some(tv as f64 / 10.0)
-        } else {
-            None
-        };
+        let t =
+            if unsafe { (sdk.get_ctrl_val)(cid, SVB_CURRENT_TEMPERATURE, &mut tv, &mut is_auto) }
+                == SVB_SUCCESS
+            {
+                Some(tv as f64 / 10.0)
+            } else {
+                None
+            };
         if let Some(info) = self.info.as_mut() {
             info.sensor_temp_c = t;
         }
@@ -662,20 +716,32 @@ impl CameraBackend for SvbonyCamera {
     }
 
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("SVBONY nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("SVBONY nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY not connected",
+                "SVBONY nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY not open",
+                "SVBONY nicht geöffnet"
+            ))
+        })?;
         let (width, height, max_adu) = self
             .info
             .as_ref()
             .map(|i| (i.width, i.height, i.max_adu))
-            .ok_or_else(|| anyhow!("SVBONY Kamera-Info fehlt"))?;
+            .ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "SVBONY camera info missing",
+                "SVBONY Kamera-Info fehlt"
+            ))
+        })?;
 
-        let exp_us = (exposure_s * 1_000_000.0).round().clamp(100.0, 60_000_000.0) as c_long;
+        let exp_us = (exposure_s * 1_000_000.0)
+            .round()
+            .clamp(100.0, 60_000_000.0) as c_long;
         let wait_ms = ((exposure_s * 1000.0) as i32 + 5000).clamp(1500, 65_000);
         let bytes_per_px = if self.use_raw16 { 2 } else { 1 };
         let mut raw = vec![0u8; width * height * bytes_per_px];
@@ -689,11 +755,12 @@ impl CameraBackend for SvbonyCamera {
                     let _ = unsafe { trig(cid) };
                 }
             }
-            let rc = unsafe {
-                (sdk.get_data)(cid, raw.as_mut_ptr(), raw.len() as c_long, wait_ms)
-            };
+            let rc = unsafe { (sdk.get_data)(cid, raw.as_mut_ptr(), raw.len() as c_long, wait_ms) };
             if rc != SVB_SUCCESS {
-                return Err(anyhow!("SVBGetVideoData fehlgeschlagen (rc={rc})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "SVBGetVideoData failed (rc={rc})",
+                    "SVBGetVideoData fehlgeschlagen (rc={rc})"
+                )));
             }
         }
         let readout_ms = t_read.elapsed().as_secs_f32() * 1000.0;

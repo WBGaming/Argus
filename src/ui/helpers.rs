@@ -1,6 +1,7 @@
 //! Kleine Hilfsfunktionen des Haupt-UIs: Session-Log, FITS-Diagnose, Auto-Exposure, Pulse-Formatierung.
 
 use crate::hardware::CameraFrame;
+use crate::hardware::telescope::MountState;
 use crate::ui::i18n::t;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -148,10 +149,52 @@ pub(super) fn format_pulse_dir(dir: Option<u8>, ms: u32) -> String {
     }
 }
 
+/// DEC-Guide-Rate (\"/s) aus einer Kalibrierung. Die gemessene RA-Rate enthält cos(Dec) und ist
+/// deshalb nie größer als die DEC-Rate (gleiche Guide-Rate beider Achsen vorausgesetzt). Liegt die
+/// DEC-Messung darunter, hat Getriebespiel im Nord-Abschnitt sie verkürzt: dann gilt die RA-Rate,
+/// so werden DEC-Pulse nie länger als mit dem bisherigen Verhalten. 0 = keine Messung.
+pub(super) fn dec_rate_from_calibration(measured_dec_as_s: f64, ra_rate_as_s: f64) -> f64 {
+    if measured_dec_as_s.is_finite() && measured_dec_as_s > 0.0 {
+        measured_dec_as_s.clamp(ra_rate_as_s.max(1.5), 30.0)
+    } else {
+        0.0
+    }
+}
+
+/// Kennung einer verbundenen Montierung für ihr automatisches Profil: Treiberart und Gerätename,
+/// z. B. "ASCOM: EQMOD ASCOM HEQ5/6". ASCOM, Alpaca und INDI melden keine Seriennummer; zwei
+/// baugleiche Montierungen am selben Treiber teilen sich daher ein Profil. Adresse und Port gehen
+/// bewusst nicht ein, damit eine neue IP kein neues Profil erzeugt.
+pub(super) fn mount_profile_key(st: &MountState) -> Option<String> {
+    let name = st.name.trim();
+    if !st.connected || name.is_empty() {
+        return None;
+    }
+    let kind = st.driver_label.split_whitespace().next().unwrap_or("").trim();
+    Some(if kind.is_empty() { name.to_string() } else { format!("{kind}: {name}") })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn mount_key_ignores_address_and_needs_connection() {
+        let mut st = MountState {
+            connected: true,
+            name: " EQ6-R Pro ".into(),
+            driver_label: "Alpaca #0 @ http://192.168.1.20:11111".into(),
+            ..MountState::default()
+        };
+        assert_eq!(mount_profile_key(&st).as_deref(), Some("Alpaca: EQ6-R Pro"));
+        st.driver_label = "Alpaca #0 @ http://10.0.0.5:32323".into();
+        assert_eq!(mount_profile_key(&st).as_deref(), Some("Alpaca: EQ6-R Pro"));
+        st.driver_label = "ASCOM COM (EQMOD.Telescope)".into();
+        assert_eq!(mount_profile_key(&st).as_deref(), Some("ASCOM: EQ6-R Pro"));
+        st.connected = false;
+        assert_eq!(mount_profile_key(&st), None);
+    }
 
     #[test]
     fn fits_diagnostic_writer_outputs_valid_2880_aligned_fits() {
@@ -190,5 +233,16 @@ mod tests {
         // Im grünen Bereich -> keine Änderung (Hysterese!)
         let hold = select_auto_exposure_step(1.0, 0.2, 2.0, 18.0, 10, 22.0, &darks);
         assert_eq!(hold, None);
+    }
+
+    #[test]
+    fn dec_rate_never_below_ra_rate() {
+        // Kalibrierung bei Dec 60°: RA misst 3.75 \"/s, DEC 7.5 \"/s
+        assert!((dec_rate_from_calibration(7.5, 3.75) - 7.5).abs() < 1e-9);
+        // Nord-Abschnitt durch Spiel verkürzt: nicht unter die RA-Rate
+        assert!((dec_rate_from_calibration(2.0, 3.75) - 3.75).abs() < 1e-9);
+        // keine Messung: 0 = wie RA
+        assert_eq!(dec_rate_from_calibration(0.0, 3.75), 0.0);
+        assert_eq!(dec_rate_from_calibration(f64::NAN, 3.75), 0.0);
     }
 }

@@ -126,14 +126,19 @@ impl AlpacaRotator {
             .with_context(|| format!("Alpaca Rotator GET {url}"))?
             .json()?;
         if resp.error_number != 0 {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Alpaca rotator error {}: {}",
                 "Alpaca Rotator Fehler {}: {}",
                 resp.error_number,
                 resp.error_message
-            ));
+            )));
         }
-        resp.value
-            .ok_or_else(|| anyhow!("Alpaca Rotator: fehlender Wert für {endpoint}"))
+        resp.value.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Alpaca rotator: missing value for {endpoint}",
+                "Alpaca Rotator: fehlender Wert für {endpoint}"
+            ))
+        })
     }
 
     fn put_connected(&mut self, on: bool) -> Result<()> {
@@ -156,7 +161,10 @@ impl AlpacaRotator {
         let name: String = self
             .get_val("name")
             .unwrap_or_else(|_| format!("Alpaca Rotator #{}", self.device));
-        let pos: f64 = self.get_val::<f64>("position").unwrap_or(0.0).rem_euclid(360.0);
+        let pos: f64 = self
+            .get_val::<f64>("position")
+            .unwrap_or(0.0)
+            .rem_euclid(360.0);
         let moving: bool = self.get_val("ismoving").unwrap_or(false);
         Ok((name, pos, moving))
     }

@@ -32,7 +32,7 @@ impl Default for MountState {
     fn default() -> Self {
         Self {
             connected: false,
-            name: "Nicht verbunden".into(),
+            name: crate::ui::i18n::t("Not connected", "Nicht verbunden").into(),
             driver_label: String::new(),
             ra_hours: 0.0,
             dec_deg: 0.0,
@@ -52,7 +52,10 @@ impl Default for MountState {
 pub enum MountCmd {
     Connect(MountConnectTarget),
     Disconnect,
-    SlewTo { ra_hours: f64, dec_deg: f64 },
+    SlewTo {
+        ra_hours: f64,
+        dec_deg: f64,
+    },
     SlewToCalibrationSpot,
     TriggerMeridianFlip,
     SetTracking(bool),
@@ -90,14 +93,13 @@ fn parse_host_port(url: &str) -> (String, u16) {
 }
 
 fn alpaca_req(host: &str, port: u16, method: &str, path: &str, body: &str) -> Result<Value> {
-    let mut stream = TcpStream::connect((host, port))
-        .with_context(|| {
-            if crate::ui::i18n::is_de() {
-                format!("Alpaca-Verbindung zu {host}:{port} fehlgeschlagen")
-            } else {
-                format!("Alpaca connection to {host}:{port} failed")
-            }
-        })?;
+    let mut stream = TcpStream::connect((host, port)).with_context(|| {
+        if crate::ui::i18n::is_de() {
+            format!("Alpaca-Verbindung zu {host}:{port} fehlgeschlagen")
+        } else {
+            format!("Alpaca connection to {host}:{port} failed")
+        }
+    })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
@@ -107,24 +109,25 @@ fn alpaca_req(host: &str, port: u16, method: &str, path: &str, body: &str) -> Re
             body.len()
         )
     } else {
-        format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-        )
+        format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n")
     };
     stream.write_all(req.as_bytes())?;
 
     let mut resp = String::new();
     stream.read_to_string(&mut resp)?;
-    let (_, json_part) = resp
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| anyhow!("Ungültige HTTP-Antwort von Alpaca"))?;
+    let (_, json_part) = resp.split_once("\r\n\r\n").ok_or_else(|| {
+        anyhow!(crate::ui::i18n::l10n!(
+            "Invalid HTTP response from Alpaca",
+            "Ungültige HTTP-Antwort von Alpaca"
+        ))
+    })?;
     let v: Value = serde_json::from_str(json_part.trim())?;
     let err_num = v.get("ErrorNumber").and_then(|e| e.as_i64()).unwrap_or(0);
     if err_num != 0 {
         let msg = v
             .get("ErrorMessage")
             .and_then(|m| m.as_str())
-            .unwrap_or("Alpaca-Fehler");
+            .unwrap_or(crate::ui::i18n::t("Alpaca error", "Alpaca-Fehler"));
         return Err(anyhow!("Alpaca #{err_num}: {msg}"));
     }
     Ok(v.get("Value").cloned().unwrap_or(Value::Null))
@@ -278,7 +281,13 @@ impl MountBackend for AlpacaMount {
                 state.slewing = b;
             }
         }
-        if let Ok(v) = alpaca_req(&self.host, self.port, "GET", &format!("{base}/tracking"), "") {
+        if let Ok(v) = alpaca_req(
+            &self.host,
+            self.port,
+            "GET",
+            &format!("{base}/tracking"),
+            "",
+        ) {
             if let Some(b) = v.as_bool() {
                 state.tracking = b;
             }
@@ -365,7 +374,8 @@ impl MountBackend for AlpacaMount {
         .unwrap_or(state.sidereal_time_h);
         let target_ra = (lst + 0.25).rem_euclid(24.0);
         self.slew_to(target_ra, 0.0)?;
-        Ok(format!(
+        Ok(crate::ui::i18n::l10n!(
+            "Slewing to calibration position (RA {target_ra:.2}h, Dec 0.0°)...",
             "Fahre zur Kalibrier-Position (RA {target_ra:.2}h, Dec 0.0°)..."
         ))
     }
@@ -388,7 +398,11 @@ impl MountBackend for AlpacaMount {
             self.port,
             "PUT",
             &format!("{}/tracking", self.base()),
-            if on { "Tracking=true" } else { "Tracking=false" },
+            if on {
+                "Tracking=true"
+            } else {
+                "Tracking=false"
+            },
         )?;
         Ok(())
     }
@@ -446,15 +460,17 @@ impl MountWorker {
                                     let _ = ev_tx.send(MountEvent::State(state.clone()));
                                     let _ = ev_tx.send(MountEvent::Status(format!(
                                         "{}: {name} ({drv})",
-                                        crate::ui::i18n::t("Mount connected", "Montierung verbunden")
+                                        crate::ui::i18n::t(
+                                            "Mount connected",
+                                            "Montierung verbunden"
+                                        )
                                     )));
                                 }
                                 Err(e) => {
                                     state = MountState::default();
                                     let _ = ev_tx.send(MountEvent::State(state.clone()));
-                                    let _ = ev_tx.send(MountEvent::Error(format!(
-                                        "Mount-Connect: {e:#}"
-                                    )));
+                                    let _ = ev_tx
+                                        .send(MountEvent::Error(format!("Mount-Connect: {e:#}")));
                                 }
                             }
                         }
@@ -492,7 +508,10 @@ impl MountWorker {
                                     Err(e) => {
                                         let _ = ev_tx.send(MountEvent::Error(format!(
                                             "{}: {e:#}",
-                                            crate::ui::i18n::t("Calibration slew", "Kalibrier-Slew")
+                                            crate::ui::i18n::t(
+                                                "Calibration slew",
+                                                "Kalibrier-Slew"
+                                            )
                                         )));
                                     }
                                 }
@@ -521,7 +540,8 @@ impl MountWorker {
                         MountCmd::SetTracking(on) => {
                             if let Some(b) = backend.as_mut() {
                                 if let Err(e) = b.set_tracking(on) {
-                                    let _ = ev_tx.send(MountEvent::Error(format!(
+                                    let _ = ev_tx.send(MountEvent::Error(crate::ui::i18n::l10n!(
+                                        "Tracking error: {e:#}",
                                         "Tracking-Fehler: {e:#}"
                                     )));
                                 }
@@ -530,7 +550,8 @@ impl MountWorker {
                         MountCmd::AbortSlew => {
                             if let Some(b) = backend.as_mut() {
                                 if let Err(e) = b.abort_slew() {
-                                    let _ = ev_tx.send(MountEvent::Error(format!(
+                                    let _ = ev_tx.send(MountEvent::Error(crate::ui::i18n::l10n!(
+                                        "Abort slew error: {e:#}",
                                         "Abort-Slew-Fehler: {e:#}"
                                     )));
                                 }

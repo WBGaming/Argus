@@ -24,6 +24,8 @@ pub(super) struct LocalStarMetrics {
     pub(super) bg_noise: f32,
     pub(super) snr: f32,
     pub(super) fwhm_px: f32,
+    /// Fluss über dem Hintergrund im 11×11-Kern (ADU), wie PHD2s "Star Mass"
+    pub(super) mass: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +257,7 @@ pub(super) fn measure_local_star(frame: &CameraFrame, hint_x: f32, hint_y: f32) 
     let sat_ratio = (best_v / frame.max_adu.max(1) as f32).clamp(0.0, 1.0);
 
     LocalStarMetrics {
+        mass: sum_w as f32,
         cx,
         cy,
         peak_adu: best_v,
@@ -284,4 +287,15 @@ mod tests {
         assert!((vy - (-0.10)).abs() < 1e-9);
         assert!(r2 > 0.9999);
     }
+}
+
+/// Lock-Shift über die PHD2-API (N.I.N.A. Kometen-Guiding): Die Lock-Position wandert mit
+/// konstanter Rate. `sensor_axes`: Rate in Sensor-X/Y statt RA/Dec, `pixels`: px/h statt "/h.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::ui) struct ApiLockShift {
+    pub enabled: bool,
+    pub rate_x: f64,
+    pub rate_y: f64,
+    pub pixels: bool,
+    pub sensor_axes: bool,
 }

@@ -1,10 +1,12 @@
 pub mod alpaca;
 pub mod ascom_com;
 pub mod indi;
+pub mod moravian;
 pub mod nina_bridge;
 pub mod playerone;
 pub mod qhyccd;
 pub mod rotator;
+pub mod starlight;
 pub mod svbony;
 pub mod telescope;
 pub mod touptek;
@@ -25,6 +27,8 @@ pub enum CameraProtocol {
     PlayerOneNative,
     ToupTekNative,
     SvbonyNative,
+    StarlightNative,
+    MoravianNative,
 }
 
 impl CameraProtocol {
@@ -38,6 +42,8 @@ impl CameraProtocol {
             Self::PlayerOneNative => "playerone_native",
             Self::ToupTekNative => "touptek_native",
             Self::SvbonyNative => "svbony_native",
+            Self::StarlightNative => "starlight_native",
+            Self::MoravianNative => "moravian_native",
         }
     }
 
@@ -50,6 +56,8 @@ impl CameraProtocol {
             "playerone_native" | "playerone" | "poa" => Self::PlayerOneNative,
             "touptek_native" | "touptek" | "toupcam" | "omegon" | "altair" => Self::ToupTekNative,
             "svbony_native" | "svbony" | "svb" => Self::SvbonyNative,
+            "starlight_native" | "starlight" | "sx" | "sxv" | "lodestar" => Self::StarlightNative,
+            "moravian_native" | "moravian" | "gxusb" | "gxccd" => Self::MoravianNative,
             _ => Self::Alpaca,
         }
     }
@@ -64,6 +72,14 @@ impl CameraProtocol {
             Self::PlayerOneNative => "Player One (USB)",
             Self::ToupTekNative => "ToupTek / Omegon / Altair",
             Self::SvbonyNative => "SVBONY (USB)",
+            Self::StarlightNative => crate::ui::i18n::t(
+                "Starlight Xpress (USB, experimental)",
+                "Starlight Xpress (USB, experimentell)",
+            ),
+            Self::MoravianNative => crate::ui::i18n::t(
+                "Moravian (USB, experimental)",
+                "Moravian (USB, experimentell)",
+            ),
         }
     }
 }
@@ -146,6 +162,15 @@ pub enum CameraConnectTarget {
         gain: Option<i32>,
     },
     SvbonyNative {
+        camera_index: u32,
+        binning: u16,
+        gain: Option<i32>,
+    },
+    StarlightNative {
+        camera_index: u32,
+        binning: u16,
+    },
+    MoravianNative {
         camera_index: u32,
         binning: u16,
         gain: Option<i32>,
@@ -256,7 +281,10 @@ mod bayer_luma_tests {
             _ => 2000,
         });
         bayer_luma_inplace(&mut f);
-        let inner: Vec<u16> = (1..9).flat_map(|y| (1..11).map(move |x| (x, y))).map(|(x, y)| f.pixels[y * 12 + x]).collect();
+        let inner: Vec<u16> = (1..9)
+            .flat_map(|y| (1..11).map(move |x| (x, y)))
+            .map(|(x, y)| f.pixels[y * 12 + x])
+            .collect();
         assert!(inner.iter().all(|&v| v == 1400), "{inner:?}");
     }
 
@@ -294,7 +322,10 @@ mod bayer_luma_tests {
         let before = centroid(&f);
         bayer_luma_inplace(&mut f);
         let after = centroid(&f);
-        assert!((after.0 - before.0).abs() < 0.02 && (after.1 - before.1).abs() < 0.02, "{before:?} -> {after:?}");
+        assert!(
+            (after.0 - before.0).abs() < 0.02 && (after.1 - before.1).abs() < 0.02,
+            "{before:?} -> {after:?}"
+        );
         // Das Schachbrett ist weg: das Bild gleicht dem desselben Sterns auf einem Mono-Sensor
         let peak = *mono.pixels.iter().max().unwrap() as f64 - 100.0;
         let worst = f
@@ -303,7 +334,10 @@ mod bayer_luma_tests {
             .zip(&mono.pixels)
             .map(|(&a, &b)| (a as f64 - b as f64).abs())
             .fold(0.0, f64::max);
-        assert!(worst < 0.05 * peak, "Restmuster {worst:.0} ADU bei Peak {peak:.0} ADU");
+        assert!(
+            worst < 0.05 * peak,
+            "Restmuster {worst:.0} ADU bei Peak {peak:.0} ADU"
+        );
     }
 }
 
@@ -326,6 +360,26 @@ pub trait CameraBackend {
     fn disconnect(&mut self);
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame>;
     fn pulse_guide(&mut self, direction: u8, duration_ms: u32) -> Result<()>;
+    /// RA- und DEC-Puls (Richtung, ms) eines Guide-Schritts. Standard: nacheinander über `pulse_guide`;
+    /// Kameras, deren SDK beide Achsen in einem Aufruf fährt, überschreiben das.
+    fn pulse_guide_axes(&mut self, ra: Option<(u8, u32)>, dec: Option<(u8, u32)>) -> Result<()> {
+        let mut errs = Vec::new();
+        if let Some((dir, ms)) = ra {
+            if let Err(e) = self.pulse_guide(dir, ms) {
+                errs.push(format!("RA: {e:#}"));
+            }
+        }
+        if let Some((dir, ms)) = dec {
+            if let Err(e) = self.pulse_guide(dir, ms) {
+                errs.push(format!("DEC: {e:#}"));
+            }
+        }
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(errs.join("; ")))
+        }
+    }
     fn set_binning(&mut self, bin: u16) -> Result<CameraInfo>;
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>>;
     fn read_temperature(&mut self) -> Option<f64> {
@@ -424,6 +478,10 @@ pub struct DiscoveryReport {
     pub touptek_sdk_status: String,
     pub svb_cameras: Vec<DiscoveredNativeCamera>,
     pub svb_sdk_status: String,
+    pub sx_cameras: Vec<DiscoveredNativeCamera>,
+    pub sx_status: String,
+    pub moravian_cameras: Vec<DiscoveredNativeCamera>,
+    pub moravian_sdk_status: String,
     pub notes: Vec<String>,
 }
 
@@ -492,7 +550,8 @@ impl HardwareDiscoveryWorker {
                         report.com_mounts = ascom_com::enumerate_ascom_drivers("Telescope");
                         report.com_rotators = ascom_com::enumerate_ascom_drivers("Rotator");
 
-                        // 2b) Native USB-SDKs (ZWO ASI, QHYCCD, Player One, ToupTek/Omegon/Altair, SVBONY)
+                        // 2b) Native USB-SDKs (ZWO ASI, QHYCCD, Player One, ToupTek/Omegon/Altair, SVBONY,
+                        //     Starlight Xpress direkt über USB, Moravian gXusb)
                         report.zwo_sdk_status = zwo_asi::sdk_status_label();
                         if let Ok(zwo) = zwo_asi::enumerate_zwo_cameras() {
                             report
@@ -528,6 +587,26 @@ impl HardwareDiscoveryWorker {
                                 .push(format!("SVBONY Native: {} camera(s)", svb.len()));
                             report.svb_cameras = svb;
                         }
+                        report.sx_status = starlight::sdk_status_label();
+                        match starlight::enumerate_sx_cameras() {
+                            Ok(sx) => {
+                                if !sx.is_empty() {
+                                    report.notes.push(format!(
+                                        "Starlight Xpress USB: {} camera(s)",
+                                        sx.len()
+                                    ));
+                                }
+                                report.sx_cameras = sx;
+                            }
+                            Err(e) => report.notes.push(format!("Starlight Xpress USB: {e:#}")),
+                        }
+                        report.moravian_sdk_status = moravian::sdk_status_label();
+                        if let Ok(mv) = moravian::enumerate_moravian_cameras() {
+                            report
+                                .notes
+                                .push(format!("Moravian Native: {} camera(s)", mv.len()));
+                            report.moravian_cameras = mv;
+                        }
 
                         // 3) INDI TCP Server (kurzer Timeout, falls kein Server läuft)
                         match indi::discover_indi_devices(&indi_host, indi_port, 1200) {
@@ -542,7 +621,9 @@ impl HardwareDiscoveryWorker {
                                     }
                                 }
                                 report.notes.push(if crate::ui::i18n::is_de() {
-                                    format!("INDI {indi_host}:{indi_port}: {count} Gerät(e) gefunden")
+                                    format!(
+                                        "INDI {indi_host}:{indi_port}: {count} Gerät(e) gefunden"
+                                    )
                                 } else {
                                     format!("INDI {indi_host}:{indi_port}: {count} device(s) found")
                                 });
@@ -561,45 +642,47 @@ impl HardwareDiscoveryWorker {
                     DiscoveryCmd::ScanIndiOnly {
                         indi_host,
                         indi_port,
-                    } => match indi::discover_indi_devices(&indi_host, indi_port, 2000) {
-                        Ok(devs) => {
-                            let mut cameras = Vec::new();
-                            let mut mounts = Vec::new();
-                            for d in &devs {
-                                if d.is_camera {
-                                    cameras.push(d.clone());
+                    } => {
+                        match indi::discover_indi_devices(&indi_host, indi_port, 2000) {
+                            Ok(devs) => {
+                                let mut cameras = Vec::new();
+                                let mut mounts = Vec::new();
+                                for d in &devs {
+                                    if d.is_camera {
+                                        cameras.push(d.clone());
+                                    }
+                                    if d.is_mount {
+                                        mounts.push(d.clone());
+                                    }
                                 }
-                                if d.is_mount {
-                                    mounts.push(d.clone());
-                                }
+                                let note = if crate::ui::i18n::is_de() {
+                                    format!(
+                                        "INDI {indi_host}:{indi_port}: {} Kamera(s), {} Montierung(en)",
+                                        cameras.len(),
+                                        mounts.len()
+                                    )
+                                } else {
+                                    format!(
+                                        "INDI {indi_host}:{indi_port}: {} camera(s), {} mount(s)",
+                                        cameras.len(),
+                                        mounts.len()
+                                    )
+                                };
+                                let _ = ev_tx.send(DiscoveryEvent::IndiDevices {
+                                    cameras,
+                                    mounts,
+                                    note,
+                                });
                             }
-                            let note = if crate::ui::i18n::is_de() {
-                                format!(
-                                    "INDI {indi_host}:{indi_port}: {} Kamera(s), {} Montierung(en)",
-                                    cameras.len(),
-                                    mounts.len()
-                                )
-                            } else {
-                                format!(
-                                    "INDI {indi_host}:{indi_port}: {} camera(s), {} mount(s)",
-                                    cameras.len(),
-                                    mounts.len()
-                                )
-                            };
-                            let _ = ev_tx.send(DiscoveryEvent::IndiDevices {
-                                cameras,
-                                mounts,
-                                note,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
+                            Err(e) => {
+                                let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
                                 format!("INDI-Scan fehlgeschlagen ({indi_host}:{indi_port}): {e}")
                             } else {
                                 format!("INDI scan failed ({indi_host}:{indi_port}): {e}")
                             }));
+                            }
                         }
-                    },
+                    }
                     DiscoveryCmd::OpenAscomChooser {
                         device_type,
                         current_prog_id,
@@ -612,7 +695,11 @@ impl HardwareDiscoveryWorker {
                         }
                         Ok(None) => {
                             let _ = ev_tx.send(DiscoveryEvent::Message(
-                                crate::ui::i18n::t("ASCOM Chooser cancelled.", "ASCOM Chooser abgebrochen.").into(),
+                                crate::ui::i18n::t(
+                                    "ASCOM Chooser cancelled.",
+                                    "ASCOM Chooser abgebrochen.",
+                                )
+                                .into(),
                             ));
                         }
                         Err(e) => {
@@ -625,18 +712,22 @@ impl HardwareDiscoveryWorker {
                     DiscoveryCmd::OpenAscomSetup { prog_id } => {
                         match ascom_com::open_driver_setup_dialog(&prog_id) {
                             Ok(()) => {
-                                let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
-                                    format!("ASCOM Setup-Dialog für '{prog_id}' geschlossen.")
-                                } else {
-                                    format!("ASCOM setup dialog for '{prog_id}' closed.")
-                                }));
+                                let _ = ev_tx.send(DiscoveryEvent::Message(
+                                    if crate::ui::i18n::is_de() {
+                                        format!("ASCOM Setup-Dialog für '{prog_id}' geschlossen.")
+                                    } else {
+                                        format!("ASCOM setup dialog for '{prog_id}' closed.")
+                                    },
+                                ));
                             }
                             Err(e) => {
-                                let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
-                                    format!("ASCOM Setup-Dialog Fehler ({prog_id}): {e:#}")
-                                } else {
-                                    format!("ASCOM setup dialog error ({prog_id}): {e:#}")
-                                }));
+                                let _ = ev_tx.send(DiscoveryEvent::Message(
+                                    if crate::ui::i18n::is_de() {
+                                        format!("ASCOM Setup-Dialog Fehler ({prog_id}): {e:#}")
+                                    } else {
+                                        format!("ASCOM setup dialog error ({prog_id}): {e:#}")
+                                    },
+                                ));
                             }
                         }
                     }

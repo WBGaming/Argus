@@ -75,7 +75,7 @@ impl GuidingGraphPanel {
         (rms_ra, rms_dec, rms_tot, avg_sig)
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, guide_rate_arcsec_s: f32) {
+    pub fn show(&mut self, ui: &mut egui::Ui, guide_rate_arcsec_s: f32, guide_rate_dec_arcsec_s: f32) {
         let (rms_ra, rms_dec, rms_tot, avg_sig) = self.compute_rms();
         let latest = self.history.back().copied();
 
@@ -145,7 +145,7 @@ impl GuidingGraphPanel {
         let h = avail.y.max(110.0);
 
         ui.horizontal(|ui| {
-            self.draw_time_series(ui, Vec2::new(graph_w, h), guide_rate_arcsec_s);
+            self.draw_time_series(ui, Vec2::new(graph_w, h), guide_rate_arcsec_s, guide_rate_dec_arcsec_s);
             ui.add_space(6.0);
             self.draw_bullseye(ui, Vec2::new(bullseye_w, h));
         });
@@ -169,7 +169,13 @@ impl GuidingGraphPanel {
         }
     }
 
-    fn draw_time_series(&self, ui: &mut egui::Ui, size: Vec2, guide_rate_arcsec_s: f32) {
+    fn draw_time_series(
+        &self,
+        ui: &mut egui::Ui,
+        size: Vec2,
+        guide_rate_arcsec_s: f32,
+        guide_rate_dec_arcsec_s: f32,
+    ) {
         let (rect, _resp) = ui.allocate_exact_size(size, egui::Sense::hover());
         let painter = ui.painter_at(rect);
 
@@ -282,7 +288,7 @@ impl GuidingGraphPanel {
                     painter.rect_filled(r, 1.0, col_p_ra);
                 }
                 if m.pulse_dec_ms != 0 {
-                    let p_arc = (m.pulse_dec_ms as f32 / 1000.0) * guide_rate_arcsec_s;
+                    let p_arc = (m.pulse_dec_ms as f32 / 1000.0) * guide_rate_dec_arcsec_s;
                     let y1 = val_to_y(p_arc);
                     let r = Rect::from_min_max(
                         Pos2::new(x, y0.min(y1)),

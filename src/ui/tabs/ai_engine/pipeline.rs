@@ -1,9 +1,9 @@
-//! AI-Engine-Tab, Gruppe "Stage-1 CNN, Stage-2 Schwarm-Fusion & Stage-3 Korrektor" inkl. CPU-Parallelisierung.
+//! AI-Engine-Tab, Gruppe "Stage-1 CNN, Stage-2 Schwarm-Fusion & Stage-3 Korrektor" (CPU-Parallelisierung liegt im Performance-Tab).
 
 use crate::control::corrector::{CORRECTOR_VARIANTS, TemporalMode, installed_corrector_variants};
 use crate::orchestrator::hive::{FusionMode, HIVE_VARIANTS, installed_hive_variants};
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::t;
 use crate::ui::ops::has_newer_successor;
 use crate::vision::v3_finetune::{
     detect_v3_flash_arch, find_cached_specialized, specialized_model_id,
@@ -160,87 +160,8 @@ impl ArgusApp {
                 let _ = self.model_mgr.scan_models();
                 self.reload_stage23_models();
             }
-            if ui.button(t("Re-Benchmark", "Neu benchen")).clicked() && self.model_mgr.is_loaded() {
-                if let Err(e) =
-                    self.model_mgr.run_budget_benchmark(self.cfg.model.max_stars)
-                {
-                    self.last_error = Some(format!("{}: {e}", t("Benchmark error", "Benchmark-Fehler")));
-                }
-            }
         });
 
-        ui.separator();
-        ui.strong(t("CPU Parallelism & Frame Budget", "CPU-Parallelisierung & Zeitbudget"));
-        ui.horizontal(|ui| {
-            ui.label(t("Frame budget (ms):", "Bild-Zeitbudget (ms):"));
-            ui.add(
-                egui::DragValue::new(&mut self.cfg.model.frame_budget_ms)
-                    .range(0.5..=2000.0)
-                    .speed(0.5)
-                    .suffix(" ms"),
-            );
-            ui.label(t("Max stars:", "Max. Sterne:"));
-            ui.add(egui::DragValue::new(&mut self.cfg.model.max_stars).range(1..=32));
-        });
-        let budget_warn_ms = ((self.exposure_s * 500.0) as f32).clamp(80.0, 400.0);
-        if self.cfg.model.frame_budget_ms > budget_warn_ms {
-            ui.colored_label(
-                egui::Color32::from_rgb(235, 203, 139),
-                if is_de() {
-                    format!("⚠ Hohes Zeitbudget ({:.1} ms) — bei {:.2}s Belichtung droht Bildraten-Verlust!", self.cfg.model.frame_budget_ms, self.exposure_s)
-                } else {
-                    format!("⚠ High frame budget ({:.1} ms) — risk of dropped frames at {:.2}s exposure!", self.cfg.model.frame_budget_ms, self.exposure_s)
-                },
-            );
-        }
-
-        let max_cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        ui.horizontal(|ui| {
-            ui.label(if is_de() {
-                format!("ONNX-Instanzen / CPU-Kerne (1..{max_cores}):")
-            } else {
-                format!("ONNX instances / CPU cores (1..{max_cores}):")
-            });
-            ui.add(
-                egui::DragValue::new(&mut self.cfg.model.worker_instances)
-                    .range(1..=max_cores),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label(t("Stars per ONNX instance (0 = Auto):", "Sterne pro ONNX-Instanz (0 = Auto):"));
-            ui.add(
-                egui::DragValue::new(&mut self.cfg.model.stars_per_instance).range(0..=32),
-            );
-            if ui.button(t("⚡ Apply & Benchmark", "⚡ Übernehmen & benchen")).clicked() {
-                self.reload_active_model();
-            }
-        });
-        let sample_ranges = crate::vision::model_manager::split_star_ranges(
-            self.cfg.model.max_stars,
-            self.cfg.model.worker_instances,
-            self.cfg.model.stars_per_instance,
-        );
-        let plan_desc: Vec<String> = sample_ranges
-            .iter()
-            .map(|(lo, hi)| format!("{}", hi - lo))
-            .collect();
-        ui.small(if is_de() {
-            format!(
-                "Aktiv geladen: {} Instanz(en) | Aufteilung bei {} Sternen: [{}] Sterne parallel",
-                self.model_mgr.active_instance_count(),
-                self.cfg.model.max_stars,
-                plan_desc.join(" + ")
-            )
-        } else {
-            format!(
-                "Loaded: {} instance(s) | Split for {} stars: [{}] stars in parallel",
-                self.model_mgr.active_instance_count(),
-                self.cfg.model.max_stars,
-                plan_desc.join(" + ")
-            )
-        });
     }
 
     /// Auswahl der Stage-2- (Hive) und Stage-3-Generation (Corrector): Auto oder feste Version.

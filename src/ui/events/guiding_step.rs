@@ -4,8 +4,10 @@
 use crate::control::calib_health::CalibWarning;
 use crate::control::corrector::{CorrectorInput, TemporalMode};
 use crate::control::guidelog::GuideLogStep;
-use crate::control::kalman::MIN_PULSE_MS;
+use crate::control::kalman::{FrameVerdict, MIN_PULSE_MS};
 use crate::hardware::CameraFrame;
+use crate::hardware::nina_bridge::GuideStarStats;
+use crate::ui::star_tracking::measure_local_star;
 use crate::orchestrator::fusion::GuideMeasurement;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
@@ -19,8 +21,15 @@ impl ArgusApp {
         // Alle Sterne durch Wolken verdeckt -> V4-Gedächtnis einfrieren & Blind-PPEC+Drift-Überbrückung!
         self.orchestrator.freeze_memory = true;
         self.calib_health.reset();
+        // Wolken unterbrechen die Messung des Guiding Assistant: bisherige Daten auswerten
+        if self.assistant.is_some() {
+            self.finish_assistant();
+        }
         let lost_t0 = *self.cloud_lost_since.get_or_insert_with(Instant::now);
         let cloud_s = lost_t0.elapsed().as_secs_f64();
+        // Läuft gerade QuickCal: kein Blindflug mit unbekannten Achsen, Ausfall nur zählen
+        let quick_cal_running = self.quick_cal.is_some();
+        self.quick_cal_missed_frame();
 
         if let Some(ref mut st) = self.settling {
             st.total_frames += 1;
@@ -46,6 +55,7 @@ impl ArgusApp {
 
         if !self.paused
             && !self.sidereal_relock_active
+            && !quick_cal_running
             && self.cloud_coasting_enabled
             && self.controller.params.enabled
         {
@@ -67,9 +77,10 @@ impl ArgusApp {
             } else {
                 1.0
             };
+            let max_ra = self.controller.params.max_ra_ms as f64;
             let scaled_ra_ms = ((pulse.ra_signed_ms as f64) * cos_scale)
                 .round()
-                .clamp(-1200.0, 1200.0)
+                .clamp(-max_ra, max_ra)
                 as i32;
             if scaled_ra_ms.unsigned_abs() >= MIN_PULSE_MS {
                 pulse.ra_dir =
@@ -136,8 +147,38 @@ impl ArgusApp {
             .broadcast_star_lost(frame.frame_id, &self.status_line);
     }
 
+    /// Echter 31×31-Ausschnitt um den ersten aktiven Stern für N.I.N.A. (`get_star_image`).
+    fn publish_nina_star_thumbnail(&self, frame: &CameraFrame) {
+        const SIDE: usize = 31;
+        if self.nina_bridge.client_count() == 0 || frame.width < SIDE || frame.height < SIDE {
+            return;
+        }
+        let Some(slot) = self
+            .orchestrator
+            .slots
+            .iter()
+            .find(|s| !s.banned && !s.gated_out)
+        else {
+            return;
+        };
+        let half = (SIDE / 2) as f32;
+        let x0 = (slot.pred_x - half).round().clamp(0.0, (frame.width - SIDE) as f32) as usize;
+        let y0 = (slot.pred_y - half).round().clamp(0.0, (frame.height - SIDE) as f32) as usize;
+        let mut pixels = Vec::with_capacity(SIDE * SIDE);
+        for y in y0..y0 + SIDE {
+            pixels.extend_from_slice(&frame.pixels[y * frame.width + x0..y * frame.width + x0 + SIDE]);
+        }
+        self.nina_bridge.update_star_thumbnail(
+            SIDE,
+            pixels,
+            (slot.pred_x - x0 as f32) as f64,
+            (slot.pred_y - y0 as f32) as f64,
+        );
+    }
+
     pub(in crate::ui) fn apply_guide_measurement(&mut self, frame: &CameraFrame, plate_scale: f64, mut meas: GuideMeasurement) {
         self.diag_dumped_for_current_loss = false;
+        let star = self.primary_star_stats(frame);
         if self.cfg.guiding.auto_exposure_enabled {
             let ae_stars = detect_stars(frame, 16);
             self.evaluate_auto_exposure(&ae_stars);
@@ -171,6 +212,7 @@ impl ArgusApp {
                 );
             }
         }
+        self.publish_nina_star_thumbnail(frame);
         if self.cloud_lost_since.take().is_some() {
             self.cloud_coasting_pulses = 0;
             self.controller.recover_from_cloud();
@@ -180,6 +222,16 @@ impl ArgusApp {
             )
             .into();
         }
+
+        // Rohe Sensor-Ablage für QuickCal, bevor die Matrix sie dreht
+        let (sensor_dx, sensor_dy) = (meas.ra_arcsec as f64, meas.dec_arcsec as f64);
+        // Ohne Kalibrierung misst QuickCal die Achsen beim Guiden (nicht in Pause / Re-Lock)
+        if self.paused || self.sidereal_relock_active {
+            self.quick_cal = None;
+        } else {
+            self.ensure_quick_cal();
+        }
+        let quick_cal_running = self.quick_cal.is_some();
 
         // Sensor-(dx, dy) über 2D-Kalibrierungsmatrix & Pier-Seite auf RA/DEC drehen!
         let (ra_m, dec_m) = self.active_calib_matrix().sensor_to_mount(
@@ -191,8 +243,21 @@ impl ArgusApp {
         meas.ra_arcsec = ra_m as f32;
         meas.dec_arcsec = dec_m as f32;
 
-        // Echtes N.I.N.A.-Settling überwachen (pixels / time / timeout)
-        if let Some(ref mut st) = self.settling {
+        // Echtes N.I.N.A.-Settling überwachen (pixels / time / timeout). Während QuickCal
+        // läuft die Uhr nicht: erst kalibrieren, dann beruhigen.
+        if quick_cal_running {
+            if let Some(ref mut st) = self.settling {
+                st.total_frames += 1;
+                st.started_at = Instant::now();
+                st.in_range_since = None;
+                self.nina_bridge.broadcast_settling(
+                    ra_m.hypot(dec_m) / plate_scale.max(0.01),
+                    0.0,
+                    st.params.time_s,
+                    true,
+                );
+            }
+        } else if let Some(ref mut st) = self.settling {
             let now = Instant::now();
             let dist_px = ra_m.hypot(dec_m) / plate_scale.max(0.01);
             st.total_frames += 1;
@@ -237,7 +302,34 @@ impl ArgusApp {
             }
         }
 
-        if self.sidereal_relock_active {
+        // Beim Dithern / Settling springt der Lock-Punkt absichtlich: dann kein Ausreißer-Test
+        self.controller.gate_suspended = self.settling.is_some();
+
+        if quick_cal_running {
+            self.quick_cal_frame(sensor_dx, sensor_dy);
+        } else if !self.paused
+            && !self.sidereal_relock_active
+            // Der KI-Korrektor glättet die Messung vor dem Kalman: dort passt der Test nicht
+            && self.temporal_mode == TemporalMode::ClassicKalman
+            && self.controller.screen(
+                ra_m,
+                dec_m,
+                meas.sigma_ra_arcsec as f64,
+                meas.sigma_dec_arcsec as f64,
+                frame.exposure_s,
+            ) == FrameVerdict::Reject
+        {
+            // Messung passt nicht zur Vorhersage (Satellit, Hotpixel, Windstoß im Bild):
+            // Filter nur fortschreiben, keinen Puls senden
+            self.controller.skip_frame(frame.exposure_s);
+            self.last_applied_ra_arcsec = 0.0;
+            self.last_applied_dec_arcsec = 0.0;
+            self.last_ppec_ff_arcsec = 0.0;
+            append_session_log(
+                "INFO",
+                &format!("Frame rejected (outlier): RA {ra_m:+.2}\" DEC {dec_m:+.2}\""),
+            );
+        } else if self.sidereal_relock_active {
             // Modus "Sidereal Phase-Re-Lock": Montierung läuft frei auf Sidereal Rate,
             // V4 wärmt sich auf den neuen Sternen auf UND PPEC mappt die reine Himmelskurve
             // auf die bekannte Montierungs-Signatur!
@@ -255,6 +347,13 @@ impl ArgusApp {
                 self.status_line = format!("✅ {}", st.status_text);
             }
         } else if !self.paused {
+            // Guiding Assistant: Ablage mitschreiben, Pulsausgabe nur für dieses Bild pausieren
+            // (am Ende des Zweigs wiederhergestellt, kann also nicht hängen bleiben)
+            let output_enabled = self.controller.params.enabled;
+            if let Some(ga) = self.assistant.as_mut() {
+                ga.push(self.master_clock.elapsed().as_secs_f64(), ra_m, dec_m);
+                self.controller.params.enabled = false;
+            }
             // Umschaltbare zeitliche Korrektur: Klassisch (Kalman) vs. Stage-3 KI-Korrektor
             let (eff_ra, eff_dec) = match self.temporal_mode {
                 TemporalMode::ClassicKalman => {
@@ -311,15 +410,17 @@ impl ArgusApp {
                 let rate =
                     self.controller.params.guide_rate_arcsec_s.max(0.5);
                 ff_ms = (ff_as / rate * 1000.0).round() as i32;
-                pulse.ra_signed_ms =
-                    (pulse.ra_signed_ms + ff_ms).clamp(-1500, 1500);
+                pulse.ra_signed_ms += ff_ms;
             }
             self.last_ppec_ff_arcsec = ff_as;
 
-            let scaled_ra_ms = ((pulse.ra_signed_ms as f64) * cos_scale)
-                .round()
-                .clamp(-1500.0, 1500.0)
-                as i32;
+            // Maximalpuls gilt für den fertigen Puls (Regler + PPEC, nach cos(Dec))
+            let max_ra = self.controller.params.max_ra_ms as f64;
+            let ra_unclamped = ((pulse.ra_signed_ms as f64) * cos_scale).round();
+            if ra_unclamped.abs() > max_ra {
+                self.controller.last_ra_limited = true;
+            }
+            let scaled_ra_ms = ra_unclamped.clamp(-max_ra, max_ra) as i32;
             pulse.ra_signed_ms = scaled_ra_ms;
             let ra_sent = scaled_ra_ms.unsigned_abs() >= MIN_PULSE_MS;
             if ra_sent {
@@ -349,10 +450,31 @@ impl ArgusApp {
                 .commit_applied_ra(self.last_applied_ra_arcsec - ff_sent_as);
             self.last_applied_dec_arcsec =
                 (pulse.dec_signed_ms as f64 / 1000.0)
-                    * self.controller.params.guide_rate_arcsec_s;
+                    * self.controller.params.dec_rate();
 
             meas.pulse_ra_ms = pulse.ra_signed_ms;
             meas.pulse_dec_ms = pulse.dec_signed_ms;
+
+            // Wie PHD2: Liegen Pulse mehrmals in Folge am Maximum, reicht die Grenze nicht.
+            // Beim Dithern sind lange Pulse gewollt, dann zählt die Serie nicht.
+            let (ra_lim, dec_lim) = if self.settling.is_some() {
+                (false, false)
+            } else {
+                (self.controller.last_ra_limited, self.controller.last_dec_limited)
+            };
+            if let Some(w) = self.controller.note_limits(ra_lim, dec_lim)
+                && self.last_limit_warning.is_none_or(|t| t.elapsed().as_secs() >= 30)
+            {
+                self.last_limit_warning = Some(Instant::now());
+                let msg = limit_warning_text(
+                    w.ra,
+                    w.dec,
+                    self.controller.params.max_ra_ms,
+                    self.controller.params.max_dec_ms,
+                );
+                append_session_log("WARN", &msg);
+                self.status_line = format!("⚠ {msg}");
+            }
 
             // Passt die Kalibrierung noch? Beim Dithern springt der Lock-Punkt, das ist keine
             // Wirkung der Pulse: dann die Historie verwerfen.
@@ -391,8 +513,8 @@ impl ArgusApp {
                 ra_dir: pulse.ra_dir,
                 dec_ms: pulse.dec_ms,
                 dec_dir: pulse.dec_dir,
-                star_mass: (meas.used_slots as u32) * 2500,
-                snr: avg_snr.clamp(1.0, 999.0),
+                star_mass: star.mass.round().clamp(0.0, u32::MAX as f64) as u32,
+                snr: if star.snr > 0.0 { star.snr.clamp(1.0, 999.0) } else { avg_snr.clamp(1.0, 999.0) },
                 error_code: 0,
             });
 
@@ -420,6 +542,14 @@ impl ArgusApp {
                     note,
                 );
             }
+            self.controller.params.enabled = output_enabled;
+            if self
+                .assistant
+                .as_ref()
+                .is_some_and(|ga| ga.duration_s() >= crate::control::assistant::MAX_DURATION_S)
+            {
+                self.finish_assistant();
+            }
         } else {
             self.last_applied_ra_arcsec = 0.0;
             self.last_applied_dec_arcsec = 0.0;
@@ -433,7 +563,7 @@ impl ArgusApp {
             meas.pulse_ra_ms,
             meas.pulse_dec_ms,
             plate_scale,
-            meas.used_slots,
+            star,
         );
         self.last_guide_meas = Some(meas);
         self.graph_panel.push(meas);
@@ -492,10 +622,28 @@ impl ArgusApp {
                 shift_dec_as_min -= ct.dec_as_min;
             }
         }
+        // PHD2-API-Lock-Shift (N.I.N.A.): die Lock-Position wandert mit der Rate, die Anker mit ihr
+        let inv_ps = 1.0 / plate_scale.max(0.01);
+        let (mut sensor_dx_px_min, mut sensor_dy_px_min) = (0.0, 0.0);
+        let ls = self.api_lock_shift;
+        if ls.enabled {
+            let to_as = if ls.pixels { plate_scale } else { 1.0 };
+            if ls.sensor_axes {
+                sensor_dx_px_min = ls.rate_x * to_as * inv_ps / 60.0;
+                sensor_dy_px_min = ls.rate_y * to_as * inv_ps / 60.0;
+            } else {
+                shift_ra_as_min += ls.rate_x * to_as / 60.0;
+                shift_dec_as_min += ls.rate_y * to_as / 60.0;
+            }
+        }
         if !self.paused
             && self.settling.is_none()
             && self.cloud_lost_since.is_none()
-            && (shift_ra_as_min.abs() > 1e-4 || shift_dec_as_min.abs() > 1e-4)
+            && self.quick_cal.is_none()
+            && (shift_ra_as_min.abs() > 1e-4
+                || shift_dec_as_min.abs() > 1e-4
+                || sensor_dx_px_min.abs() > 1e-6
+                || sensor_dy_px_min.abs() > 1e-6)
         {
             let dt_min = frame.exposure_s.clamp(0.05, 15.0) / 60.0;
             let d_ra_as = shift_ra_as_min * dt_min;
@@ -506,18 +654,22 @@ impl ArgusApp {
                 self.mount_state.side_of_pier,
                 self.auto_pier_flip,
             );
-            let inv_ps = 1.0 / plate_scale.max(0.01);
-            self.orchestrator
-                .apply_lock_shift((dx_as * inv_ps) as f32, (dy_as * inv_ps) as f32);
+            self.orchestrator.apply_lock_shift(
+                (dx_as * inv_ps + sensor_dx_px_min * dt_min) as f32,
+                (dy_as * inv_ps + sensor_dy_px_min * dt_min) as f32,
+            );
         }
         // V4 Pause- & Dither-Schutz: Bei aktiver Pause (Autofokus) oder Settling-Bewegung
         // wird die 2D-PSF-Karte eingefroren, damit keine Bewegungsstriche sie verunreinigen!
         self.orchestrator.freeze_memory = self.paused || self.settling.is_some();
-        match self.orchestrator.process_frame(
+        let t_process = Instant::now();
+        let result = self.orchestrator.process_frame(
             frame,
             &mut self.model_mgr,
             plate_scale,
-        ) {
+        );
+        self.prof_process_ms = t_process.elapsed().as_secs_f32() * 1000.0;
+        match result {
             Ok(Some(meas)) => {
                 self.apply_guide_measurement(frame, plate_scale, meas);
             }
@@ -550,5 +702,45 @@ pub(in crate::ui) fn calib_warning_text(w: CalibWarning) -> String {
             "DEC-Korrekturen wirken in die falsche Richtung (z. B. nach Meridian-Flip oder geänderter Montierungseinstellung). Bitte neu kalibrieren.",
         )
         .into(),
+    }
+}
+
+/// Text der Warnung "Puls am Maximum" (EN/DE).
+pub(in crate::ui) fn limit_warning_text(ra: bool, dec: bool, max_ra: u32, max_dec: u32) -> String {
+    let axes = match (ra, dec) {
+        (true, true) => format!("RA ({max_ra} ms) / DEC ({max_dec} ms)"),
+        (true, false) => format!("RA ({max_ra} ms)"),
+        _ => format!("DEC ({max_dec} ms)"),
+    };
+    if is_de() {
+        format!(
+            "{axes}: Pulse liegen wiederholt am Maximum. Maximalpuls erhöhen oder Guide-Rate und Kalibrierung prüfen."
+        )
+    } else {
+        format!(
+            "{axes}: pulses repeatedly hit the maximum. Raise the max pulse or check guide rate and calibration."
+        )
+    }
+}
+
+impl ArgusApp {
+    /// Kennwerte des führenden Sterns (höchstes Hive-Gewicht unter den genutzten Sternen) im
+    /// Rohbild: Fluss, SNR und HFD für GuideLog und N.I.N.A.
+    pub(in crate::ui) fn primary_star_stats(&self, frame: &CameraFrame) -> GuideStarStats {
+        let Some(slot) = self
+            .orchestrator
+            .slots
+            .iter()
+            .filter(|s| !s.banned && !s.gated_out && s.pred_x.is_finite() && s.pred_y.is_finite())
+            .max_by(|a, b| a.hive_weight.total_cmp(&b.hive_weight))
+        else {
+            return GuideStarStats::default();
+        };
+        let m = measure_local_star(frame, slot.pred_x, slot.pred_y);
+        GuideStarStats {
+            mass: m.mass as f64,
+            snr: m.snr as f64,
+            hfd_px: m.fwhm_px as f64,
+        }
     }
 }

@@ -149,7 +149,12 @@ fn candidate_library_paths() -> Vec<PathBuf> {
 
     #[cfg(windows)]
     {
-        for dll in ["toupcam.dll", "omegonprocam.dll", "altaircam.dll", "ogmacam.dll"] {
+        for dll in [
+            "toupcam.dll",
+            "omegonprocam.dll",
+            "altaircam.dll",
+            "ogmacam.dll",
+        ] {
             if let Some(ref d) = exe_dir {
                 paths.push(d.join(dll));
                 paths.push(d.join("drivers").join(dll));
@@ -172,7 +177,12 @@ fn candidate_library_paths() -> Vec<PathBuf> {
 
     #[cfg(target_os = "linux")]
     {
-        for so in ["libtoupcam.so", "libomegonprocam.so", "libaltaircam.so", "libogmacam.so"] {
+        for so in [
+            "libtoupcam.so",
+            "libomegonprocam.so",
+            "libaltaircam.so",
+            "libogmacam.so",
+        ] {
             if let Some(ref d) = exe_dir {
                 paths.push(d.join(so));
             }
@@ -198,8 +208,13 @@ fn candidate_library_paths() -> Vec<PathBuf> {
 
 fn load_sdk_from(path: &Path) -> Result<ToupSdk> {
     unsafe {
-        let lib = Library::new(path)
-            .with_context(|| format!("Konnte ToupTek SDK '{}' nicht laden", path.display()))?;
+        let lib = Library::new(path).with_context(|| {
+            crate::ui::i18n::l10n!(
+                "Could not load ToupTek SDK '{}'",
+                "Konnte ToupTek SDK '{}' nicht laden",
+                path.display()
+            )
+        })?;
 
         // Unterstützt sowohl Toupcam_* als auch Omegonprocam_* / Altaircam_* / Ogmacam_* Präfixe
         let prefix = path
@@ -220,18 +235,27 @@ fn load_sdk_from(path: &Path) -> Result<ToupSdk> {
                 let s: libloading::Symbol<'_, $ty> = lib
                     .get(full.as_bytes())
                     .or_else(|_| lib.get(format!("Toupcam_{}\0", $suffix).as_bytes()))
-                    .with_context(|| format!("Symbol {cap_prefix}_{} fehlt in {}", $suffix, path.display()))?;
+                    .with_context(|| {
+                        crate::ui::i18n::l10n!(
+                            "Symbol {cap_prefix}_{} missing in {}",
+                            "Symbol {cap_prefix}_{} fehlt in {}",
+                            $suffix,
+                            path.display()
+                        )
+                    })?;
                 *s
             }};
         }
 
-        let opt_sym = |suffix: &str| -> Option<Vec<u8>> { Some(format!("{cap_prefix}_{suffix}\0").into_bytes()) };
+        let opt_sym = |suffix: &str| -> Option<Vec<u8>> {
+            Some(format!("{cap_prefix}_{suffix}\0").into_bytes())
+        };
         let get_max_bit_depth = opt_sym("get_MaxBitDepth")
             .and_then(|b| lib.get::<FnGetMaxBitDepth>(&b).ok().map(|s| *s));
         let get_temp = opt_sym("get_Temperature")
             .and_then(|b| lib.get::<FnGetTemperature>(&b).ok().map(|s| *s));
-        let st4_guide = opt_sym("ST4PlusGuide")
-            .and_then(|b| lib.get::<FnSt4Guide>(&b).ok().map(|s| *s));
+        let st4_guide =
+            opt_sym("ST4PlusGuide").and_then(|b| lib.get::<FnSt4Guide>(&b).ok().map(|s| *s));
 
         Ok(ToupSdk {
             enum_v2: sym!("EnumV2", FnEnumV2),
@@ -271,7 +295,8 @@ fn get_sdk() -> Result<Arc<ToupSdk>> {
                 Err(e) => last_err = format!("{e:#}"),
             }
         }
-        Err(format!(
+        Err(crate::ui::i18n::l10n!(
+            "toupcam.dll / libtoupcam.so not found ({last_err})",
             "toupcam.dll / libtoupcam.so nicht gefunden ({last_err})"
         ))
     });
@@ -368,13 +393,18 @@ impl ToupTekCamera {
     }
 
     fn apply_binning(&mut self, bin: u16) -> Result<(usize, usize, u16)> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ToupTek SDK nicht geladen"))?;
-        let h = self
-            .handle
-            .ok_or_else(|| anyhow!("ToupTek Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek SDK not loaded",
+                "ToupTek SDK nicht geladen"
+            ))
+        })?;
+        let h = self.handle.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek camera not open",
+                "ToupTek Kamera nicht geöffnet"
+            ))
+        })?;
         let eff_bin = bin.clamp(1, 4);
         // 0x01 = kein Binning, 0x80 | n = Average n×n Binning (erhält Bittiefe & Linearität)
         let opt_val: c_int = if eff_bin <= 1 {
@@ -398,18 +428,20 @@ impl CameraBackend for ToupTekCamera {
             let mut arr = [ToupcamDeviceV2::default(); TOUPCAM_MAX];
             let cnt = unsafe { (sdk.enum_v2)(arr.as_mut_ptr()) } as usize;
             if cnt == 0 {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "No ToupTek / Omegon / Altair / Ogma camera found on USB.",
                     "Keine ToupTek / Omegon / Altair / Ogma Kamera per USB gefunden."
-                ));
+                )));
             }
             let idx = (self.camera_index as usize).min(cnt - 1);
             let dev = arr[idx];
             let handle = unsafe { (sdk.open)(dev.id.as_ptr()) };
             if handle.is_null() {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Toupcam_Open('{}') failed",
                     "Toupcam_Open('{}') fehlgeschlagen",
                     toup_str_to_string(&dev.displayname)
-                ));
+                )));
             }
             let (mut w, mut hh) = (0i32, 0i32);
             let _ = unsafe { (sdk.get_size)(handle, &mut w, &mut hh) };
@@ -444,13 +476,14 @@ impl CameraBackend for ToupTekCamera {
             let _g = sdk.io_lock.lock().ok();
             let _ = unsafe { (sdk.put_auto_expo)(h, 0) };
             let _ = unsafe { (sdk.put_option)(h, TOUPCAM_OPTION_RAW, 1) };
-            let max_b = sdk
-                .get_max_bit_depth
-                .map(|f| unsafe { f(h) })
-                .unwrap_or(12);
+            let max_b = sdk.get_max_bit_depth.map(|f| unsafe { f(h) }).unwrap_or(12);
             self.use_16bit = max_b > 8;
             let _ = unsafe {
-                (sdk.put_option)(h, TOUPCAM_OPTION_BITDEPTH, if self.use_16bit { 1 } else { 0 })
+                (sdk.put_option)(
+                    h,
+                    TOUPCAM_OPTION_BITDEPTH,
+                    if self.use_16bit { 1 } else { 0 },
+                )
             };
             // Software-Trigger-Modus (1) für saubere Einzelbelichtungen
             let _ = unsafe { (sdk.put_option)(h, TOUPCAM_OPTION_TRIGGER, 1) };
@@ -492,10 +525,11 @@ impl CameraBackend for ToupTekCamera {
             if hr < 0 {
                 let _ = unsafe { (sdk.close)(h) };
                 self.handle = None;
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Toupcam_StartPullModeWithCallback failed (hr=0x{:08x})",
                     "Toupcam_StartPullModeWithCallback fehlgeschlagen (hr=0x{:08x})",
                     hr as u32
-                ));
+                )));
             }
         }
         self.signal = Some(sig);
@@ -556,25 +590,34 @@ impl CameraBackend for ToupTekCamera {
         if duration_ms == 0 || direction > 3 {
             return Ok(());
         }
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ToupTek nicht verbunden"))?;
-        let h = self
-            .handle
-            .ok_or_else(|| anyhow!("ToupTek nicht geöffnet"))?;
-        let guide_fn = sdk
-            .st4_guide
-            .ok_or_else(|| anyhow!("ToupTek SDK unterstützt ST4PlusGuide nicht"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek not connected",
+                "ToupTek nicht verbunden"
+            ))
+        })?;
+        let h = self.handle.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek not open",
+                "ToupTek nicht geöffnet"
+            ))
+        })?;
+        let guide_fn = sdk.st4_guide.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek SDK does not support ST4PlusGuide",
+                "ToupTek SDK unterstützt ST4PlusGuide nicht"
+            ))
+        })?;
         // ToupCam ST4: 0=North, 1=South, 2=East, 3=West (exakt wie Argus!)
         let dur = duration_ms.min(5000) as c_uint;
         let _g = sdk.io_lock.lock().ok();
         let hr = unsafe { guide_fn(h, direction as c_uint, dur) };
         if hr < 0 {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Toupcam_ST4PlusGuide(dir={direction}, {dur}ms) failed (hr=0x{:08x})",
                 "Toupcam_ST4PlusGuide(dir={direction}, {dur}ms) fehlgeschlagen (hr=0x{:08x})",
                 hr as u32
-            ));
+            )));
         }
         Ok(())
     }
@@ -590,17 +633,25 @@ impl CameraBackend for ToupTekCamera {
             info.pixel_size_um = self.base_pixel_um * eff_bin as f64;
             return Ok(info.clone());
         }
-        Err(anyhow!("ToupTek nicht verbunden"))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "ToupTek not connected",
+            "ToupTek nicht verbunden"
+        )))
     }
 
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ToupTek nicht verbunden"))?;
-        let h = self
-            .handle
-            .ok_or_else(|| anyhow!("ToupTek nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek not connected",
+                "ToupTek nicht verbunden"
+            ))
+        })?;
+        let h = self.handle.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek not open",
+                "ToupTek nicht geöffnet"
+            ))
+        })?;
         let clamped = if let Some(ref info) = self.info {
             match (info.gain_min, info.gain_max) {
                 (Some(lo), Some(hi)) => gain.clamp(lo, hi),
@@ -612,10 +663,11 @@ impl CameraBackend for ToupTekCamera {
         let _g = sdk.io_lock.lock().ok();
         let hr = unsafe { (sdk.put_gain)(h, clamped as c_ushort) };
         if hr < 0 {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Toupcam_put_ExpoAGain({clamped}) failed (hr=0x{:08x})",
                 "Toupcam_put_ExpoAGain({clamped}) fehlgeschlagen (hr=0x{:08x})",
                 hr as u32
-            ));
+            )));
         }
         if let Some(info) = self.info.as_mut() {
             info.gain = Some(clamped);
@@ -641,40 +693,56 @@ impl CameraBackend for ToupTekCamera {
     }
 
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("ToupTek nicht verbunden"))?;
-        let h = self
-            .handle
-            .ok_or_else(|| anyhow!("ToupTek nicht geöffnet"))?;
-        let sig = self
-            .signal
-            .as_ref()
-            .ok_or_else(|| anyhow!("ToupTek Event-Signal nicht initialisiert"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek not connected",
+                "ToupTek nicht verbunden"
+            ))
+        })?;
+        let h = self.handle.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek not open",
+                "ToupTek nicht geöffnet"
+            ))
+        })?;
+        let sig = self.signal.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek event signal not initialized",
+                "ToupTek Event-Signal nicht initialisiert"
+            ))
+        })?;
         let (width, height, max_adu) = self
             .info
             .as_ref()
             .map(|i| (i.width, i.height, i.max_adu))
-            .ok_or_else(|| anyhow!("ToupTek Kamera-Info fehlt"))?;
+            .ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "ToupTek camera info missing",
+                "ToupTek Kamera-Info fehlt"
+            ))
+        })?;
 
-        let exp_us = (exposure_s * 1_000_000.0).round().clamp(100.0, 60_000_000.0) as c_uint;
+        let exp_us = (exposure_s * 1_000_000.0)
+            .round()
+            .clamp(100.0, 60_000_000.0) as c_uint;
         let prev_seq = *sig.ready.lock().unwrap();
         {
             let _g = sdk.io_lock.lock().ok();
             let hr_e = unsafe { (sdk.put_expo_time)(h, exp_us) };
             if hr_e < 0 {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Toupcam_put_ExpoTime failed (hr=0x{:08x})",
                     "Toupcam_put_ExpoTime fehlgeschlagen (hr=0x{:08x})",
                     hr_e as u32
-                ));
+                )));
             }
             let hr_t = unsafe { (sdk.trigger)(h, 1) };
             if hr_t < 0 {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Toupcam_Trigger(1) failed (hr=0x{:08x})",
                     "Toupcam_Trigger(1) fehlgeschlagen (hr=0x{:08x})",
                     hr_t as u32
-                ));
+                )));
             }
         }
 
@@ -684,36 +752,48 @@ impl CameraBackend for ToupTekCamera {
             let mut seq = sig.ready.lock().unwrap();
             while *seq == prev_seq {
                 let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                    return Err(anyhow!("ToupTek Timeout beim Warten auf Bild-Callback"));
+                    return Err(anyhow!(crate::ui::i18n::l10n!(
+                        "ToupTek timeout waiting for image callback",
+                        "ToupTek Timeout beim Warten auf Bild-Callback"
+                    )));
                 };
                 let (guard, res) = sig.cvar.wait_timeout(seq, rem).unwrap();
                 seq = guard;
                 if res.timed_out() && *seq == prev_seq {
-                    return Err(anyhow!("ToupTek Timeout beim Warten auf Bild-Callback"));
+                    return Err(anyhow!(crate::ui::i18n::l10n!(
+                        "ToupTek timeout waiting for image callback",
+                        "ToupTek Timeout beim Warten auf Bild-Callback"
+                    )));
                 }
             }
         }
 
         let t_read = Instant::now();
         let bytes_per_px = if self.use_16bit { 2 } else { 1 };
-        let mut raw = vec![0u8; (width * height * bytes_per_px).max(self.base_width * self.base_height * bytes_per_px)];
+        let mut raw = vec![
+            0u8;
+            (width * height * bytes_per_px)
+                .max(self.base_width * self.base_height * bytes_per_px)
+        ];
         let mut fi = ToupcamFrameInfoV2::default();
         {
             let _g = sdk.io_lock.lock().ok();
             let bits = if self.use_16bit { 16 } else { 8 };
             let hr = unsafe { (sdk.pull_v2)(h, raw.as_mut_ptr() as *mut c_void, bits, &mut fi) };
             if hr < 0 {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Toupcam_PullImageV2 failed (hr=0x{:08x})",
                     "Toupcam_PullImageV2 fehlgeschlagen (hr=0x{:08x})",
                     hr as u32
-                ));
+                )));
             }
         }
         let readout_ms = t_read.elapsed().as_secs_f32() * 1000.0;
         let out_w = (fi.width as usize).max(1);
         let out_h = (fi.height as usize).max(1);
         let used_bytes = (out_w * out_h * bytes_per_px).min(raw.len());
-        let pixels = crate::hardware::zwo_asi::decode_zwo_raw_buffer(&raw[..used_bytes], self.use_16bit);
+        let pixels =
+            crate::hardware::zwo_asi::decode_zwo_raw_buffer(&raw[..used_bytes], self.use_16bit);
 
         Ok(CameraFrame {
             frame_id,

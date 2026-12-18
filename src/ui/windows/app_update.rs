@@ -1,4 +1,4 @@
-//! Bereich "Argus-Update" im Cloud-Fenster: nach neuer Version suchen, signiertes Update
+//! Bereich "Argus-Update" im Cloud-Tab: nach neuer Version suchen, signiertes Update
 //! installieren, Neustart. Netzwerk und Installation nur nach Klick.
 
 use crate::ui::ArgusApp;

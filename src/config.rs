@@ -1,4 +1,7 @@
-use crate::control::kalman::DecGuideMode;
+use crate::control::backlash::BacklashMode;
+use crate::control::corrector::TemporalMode;
+use crate::control::dec_gate::DecAlgorithm;
+use crate::control::kalman::{DecGuideMode, GuideParams};
 use crate::control::ppec::PostSlewPeMode;
 use crate::ui::i18n::UiLanguage;
 use anyhow::Result;
@@ -152,6 +155,63 @@ pub struct GuidingConfig {
     /// Diagnose-FITS + Telemetrie nur bei echtem Star-Lost Error-State speichern (1× pro Vorfall)
     #[serde(default = "default_true")]
     pub diag_dump_on_star_lost_error: bool,
+    /// Reglerparameter (fehlen sie in einer älteren config.toml, gelten die Standardwerte)
+    #[serde(default = "default_min_move")]
+    pub min_move_arcsec: f64,
+    #[serde(default = "default_aggression_ra")]
+    pub aggression_ra: f64,
+    #[serde(default = "default_aggression_dec")]
+    pub aggression_dec: f64,
+    #[serde(default = "default_drift_feedforward")]
+    pub drift_feedforward: f64,
+    #[serde(default = "default_max_ra_ms")]
+    pub max_ra_ms: u32,
+    #[serde(default = "default_max_dec_ms")]
+    pub max_dec_ms: u32,
+    #[serde(default = "default_true")]
+    pub use_kalman: bool,
+    #[serde(default)]
+    pub temporal_mode: TemporalMode,
+    #[serde(default)]
+    pub dec_algorithm: DecAlgorithm,
+    #[serde(default)]
+    pub backlash_mode: BacklashMode,
+    #[serde(default)]
+    pub innovation_gate: bool,
+    /// Letzte Kalibrierung beim Start wiederherstellen (wenn die Ausrüstung passt)
+    #[serde(default)]
+    pub restore_calibration: bool,
+    /// Zielstrecke (px) für den Pulslängen-Rechner der Kalibrierung
+    #[serde(default = "default_cal_target_px")]
+    pub cal_target_px: f64,
+}
+
+fn default_cal_target_px() -> f64 {
+    12.0
+}
+
+fn default_min_move() -> f64 {
+    GuideParams::default().min_move_arcsec
+}
+
+fn default_aggression_ra() -> f64 {
+    GuideParams::default().aggression_ra
+}
+
+fn default_aggression_dec() -> f64 {
+    GuideParams::default().aggression_dec
+}
+
+fn default_drift_feedforward() -> f64 {
+    GuideParams::default().drift_feedforward
+}
+
+fn default_max_ra_ms() -> u32 {
+    GuideParams::default().max_ra_ms
+}
+
+fn default_max_dec_ms() -> u32 {
+    GuideParams::default().max_dec_ms
 }
 
 impl Default for GuidingConfig {
@@ -175,6 +235,19 @@ impl Default for GuidingConfig {
             auto_exposure_max_s: default_auto_exp_max(),
             auto_exposure_target_snr: default_auto_exp_snr(),
             diag_dump_on_star_lost_error: true,
+            min_move_arcsec: default_min_move(),
+            aggression_ra: default_aggression_ra(),
+            aggression_dec: default_aggression_dec(),
+            drift_feedforward: default_drift_feedforward(),
+            max_ra_ms: default_max_ra_ms(),
+            max_dec_ms: default_max_dec_ms(),
+            use_kalman: true,
+            temporal_mode: TemporalMode::default(),
+            dec_algorithm: DecAlgorithm::default(),
+            backlash_mode: BacklashMode::default(),
+            innovation_gate: false,
+            restore_calibration: false,
+            cal_target_px: default_cal_target_px(),
         }
     }
 }
@@ -232,6 +305,27 @@ pub struct OpticsConfig {
     pub optical_design: String,
 }
 
+impl OpticsConfig {
+    /// Lichtweg zur Guide-Kamera: über einen OAG statt über ein eigenes Leitrohr.
+    pub fn uses_oag(&self) -> bool {
+        self.telescope_type == "oag"
+    }
+
+    /// Hält den internen `telescope_type` (refractor | newton | oag, für V3-Spezialisierung und
+    /// Trainingsdaten) passend zur Bauart. Beim OAG bleibt "oag"; bei unbekannter oder anderer
+    /// Bauart bleibt der bisherige Wert stehen.
+    pub fn sync_telescope_type(&mut self) {
+        if self.uses_oag() {
+            return;
+        }
+        match self.optical_design.as_str() {
+            "newton" | "sct" | "rc" | "mak" => self.telescope_type = "newton".into(),
+            d if d.starts_with("refractor") => self.telescope_type = "refractor".into(),
+            _ => {}
+        }
+    }
+}
+
 fn default_dark_gain_tolerance() -> i32 {
     50
 }
@@ -283,6 +377,10 @@ pub struct HardwareConfig {
     pub camera_gain: Option<i32>,
     #[serde(default = "default_true")]
     pub auto_sync_hardware_optics: bool,
+    /// Kamera / Montierung antworten nicht mehr: bis zu 3 automatische Neuverbindungen,
+    /// danach Fehlerzustand.
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
     /// Gains, für die die Dark-Library aufgenommen wird (leer = aktueller Kamera-Gain).
     #[serde(default)]
     pub dark_gains: Vec<i32>,
@@ -308,6 +406,10 @@ pub struct HardwareConfig {
     pub ascom_rotator_prog_id: String,
     #[serde(default)]
     pub manual_rotator_deg: f64,
+    /// Beim Verbinden das Profil dieser Montierung (PE-Kurve, DEC-Spiel) automatisch laden und
+    /// am Sitzungsende aktualisieren (mounts/auto_*.json, Standard: aus)
+    #[serde(default)]
+    pub auto_mount_profile: bool,
 }
 
 impl Default for AppConfig {
@@ -349,6 +451,7 @@ impl Default for AppConfig {
                 camera_binning: default_camera_binning(),
                 camera_gain: None,
                 auto_sync_hardware_optics: true,
+                auto_reconnect: true,
                 dark_gains: Vec::new(),
                 dark_gain_tolerance: default_dark_gain_tolerance(),
                 post_slew_pe_mode: PostSlewPeMode::RelockSidereal,
@@ -359,6 +462,7 @@ impl Default for AppConfig {
                 rotator_device_number: 0,
                 ascom_rotator_prog_id: String::new(),
                 manual_rotator_deg: 0.0,
+                auto_mount_profile: false,
             },
             guiding: GuidingConfig::default(),
             cloud: CloudConfig::default(),
@@ -372,7 +476,10 @@ impl AppConfig {
         let p = path.as_ref();
         if p.exists() {
             let content = fs::read_to_string(p)?;
-            Ok(toml::from_str(&content)?)
+            let mut cfg: Self = toml::from_str(&content)?;
+            // Ältere Konfigurationen: Typ und Bauart konnten sich widersprechen (z. B. Refraktor + SCT)
+            cfg.optics.sync_telescope_type();
+            Ok(cfg)
         } else {
             Ok(Self::default())
         }

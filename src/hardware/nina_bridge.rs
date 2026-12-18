@@ -99,7 +99,8 @@ pub struct NinaSharedState {
     pub pier_side: String,
     pub star_patch_size: usize,
     pub star_patch_pixels: Vec<u16>,
-    pub star_patch_snr: f64,
+    /// Sternposition innerhalb des Ausschnitts (PHD2 `get_star_image`: `star_pos`)
+    pub star_patch_pos: (f64, f64),
     pub last_saved_fits: String,
 }
 
@@ -135,7 +136,7 @@ impl Default for NinaSharedState {
             pier_side: "East".into(),
             star_patch_size: 15,
             star_patch_pixels: Vec::new(),
-            star_patch_snr: 30.0,
+            star_patch_pos: (7.0, 7.0),
             last_saved_fits: "logs/argus_saved.fits".into(),
         }
     }
@@ -273,11 +274,12 @@ impl NinaBridge {
         }
     }
 
-    pub fn update_star_thumbnail(&self, side: usize, pixels: Vec<u16>, snr: f64) {
+    /// Echter Ausschnitt um den Leitstern für `get_star_image` (quadratisch, `side`×`side`).
+    pub fn update_star_thumbnail(&self, side: usize, pixels: Vec<u16>, star_x: f64, star_y: f64) {
         if let Ok(mut st) = self.state.lock() {
             st.star_patch_size = side;
             st.star_patch_pixels = pixels;
-            st.star_patch_snr = snr;
+            st.star_patch_pos = (star_x, star_y);
         }
     }
 
@@ -291,7 +293,7 @@ impl NinaBridge {
         pulse_ra_ms: i32,
         pulse_dec_ms: i32,
         pixel_scale: f64,
-        used_stars: usize,
+        star: GuideStarStats,
     ) {
         if !self.enabled || self.client_count() == 0 {
             return;
@@ -319,9 +321,9 @@ impl NinaBridge {
             "RADirection": if pulse_ra_ms >= 0 { "East" } else { "West" },
             "DECDuration": pulse_dec_ms.unsigned_abs(),
             "DECDirection": if pulse_dec_ms >= 0 { "North" } else { "South" },
-            "StarMass": (used_stars as f64) * 1500.0,
-            "SNR": 35.0 + (used_stars as f64),
-            "HFD": 2.4,
+            "StarMass": star.mass,
+            "SNR": star.snr,
+            "HFD": star.hfd_px,
             "AvgDist": avg_dist
         });
         self.broadcast_json(&evt);
@@ -411,10 +413,6 @@ impl NinaBridge {
         self.broadcast_json(&evt);
     }
 
-    pub fn broadcast_settle_done(&self) {
-        self.broadcast_settle_done_status(0, None, 1, 0);
-    }
-
     pub fn broadcast_star_lost(&self, frame: u64, status: &str) {
         if !self.enabled || self.client_count() == 0 {
             return;
@@ -490,9 +488,13 @@ fn build_star_image_json(st: &NinaSharedState, req_size: usize) -> Value {
         }
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let (lx, ly) = st
-        .lock_position
-        .unwrap_or((st.frame_size.0 as f64 * 0.5, st.frame_size.1 as f64 * 0.5));
+    // PHD2: star_pos bezieht sich auf den Ausschnitt, nicht auf das ganze Bild
+    let (lx, ly) = if st.star_patch_pixels.len() == side * side {
+        st.star_patch_pos
+    } else {
+        let c = (side as f64 - 1.0) * 0.5;
+        (c, c)
+    };
     json!({
         "frame": 1,
         "width": side,
@@ -864,6 +866,16 @@ fn parse_settle_params(req: &Value, array_idx: usize) -> Option<SettleParams> {
             .unwrap_or(def.timeout_s)
             .clamp(5.0, 300.0),
     })
+}
+
+/// Leitstern-Kennwerte für den GuideStep-Event (gemessen am führenden Stern der Fusion).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GuideStarStats {
+    /// Fluss über dem Hintergrund (ADU)
+    pub mass: f64,
+    pub snr: f64,
+    /// Half-Flux-Diameter (px); für ein Gauß-Profil gleich der FWHM
+    pub hfd_px: f64,
 }
 
 #[cfg(test)]

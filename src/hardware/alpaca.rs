@@ -1,6 +1,7 @@
 use crate::hardware::{
     CameraBackend, CameraConnectTarget, CameraFrame, CameraInfo, DiscoveredAlpacaDevice,
-    ascom_com::AscomComCamera, indi::IndiCamera, playerone::PlayerOneCamera, qhyccd::QhyCcdCamera,
+    ascom_com::AscomComCamera, indi::IndiCamera, moravian::MoravianCamera,
+    playerone::PlayerOneCamera, qhyccd::QhyCcdCamera, starlight::StarlightCamera,
     svbony::SvbonyCamera, touptek::ToupTekCamera, zwo_asi::ZwoAsiCamera,
 };
 use anyhow::{Context, Result, anyhow};
@@ -97,7 +98,10 @@ pub fn discover_alpaca_devices(
     {
         Ok(c) => c,
         Err(e) => {
-            notes.push(format!("{}: {e}", crate::ui::i18n::t("Alpaca HTTP client error", "Alpaca HTTP-Client Fehler")));
+            notes.push(format!(
+                "{}: {e}",
+                crate::ui::i18n::t("Alpaca HTTP client error", "Alpaca HTTP-Client Fehler")
+            ));
             return (Vec::new(), Vec::new(), notes);
         }
     };
@@ -270,20 +274,29 @@ impl AlpacaCamera {
             .client
             .get(&url)
             .send()
-            .with_context(|| format!("GET {url} fehlgeschlagen"))?
+            .with_context(|| {
+                crate::ui::i18n::l10n!("GET {url} failed", "GET {url} fehlgeschlagen")
+            })?
             .json()
-            .with_context(|| format!("Ungültiges JSON von {url}"))?;
+            .with_context(|| {
+                crate::ui::i18n::l10n!("Invalid JSON from {url}", "Ungültiges JSON von {url}")
+            })?;
 
         if resp.error_number != 0 {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Alpaca error {} at {}: {}",
                 "Alpaca-Fehler {} bei {}: {}",
                 resp.error_number,
                 prop,
                 resp.error_message
-            ));
+            )));
         }
-        resp.value
-            .ok_or_else(|| anyhow!("Fehlendes Value-Feld bei {prop}"))
+        resp.value.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Missing Value field for {prop}",
+                "Fehlendes Value-Feld bei {prop}"
+            ))
+        })
     }
 
     fn put_form(&mut self, prop: &str, params: &[(&str, String)]) -> Result<()> {
@@ -300,16 +313,19 @@ impl AlpacaCamera {
             .put(&url)
             .form(&form)
             .send()
-            .with_context(|| format!("PUT {url} fehlgeschlagen"))?
+            .with_context(|| {
+                crate::ui::i18n::l10n!("PUT {url} failed", "PUT {url} fehlgeschlagen")
+            })?
             .json()?;
 
         if resp.error_number != 0 {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Alpaca error {} at {}: {}",
                 "Alpaca-Fehler {} bei {}: {}",
                 resp.error_number,
                 prop,
                 resp.error_message
-            ));
+            )));
         }
         Ok(())
     }
@@ -353,7 +369,10 @@ impl CameraBackend for AlpacaCamera {
         let gain_min: Option<i32> = self.get_val("gainmin").ok();
         let gain_max: Option<i32> = self.get_val("gainmax").ok();
         // ASCOM SensorType: 0 Mono, 1 Farbe (bereits entmosaikt), >= 2 rohes Mosaik (RGGB, CMYG, ...)
-        let is_color = self.get_val::<i32>("sensortype").map(|t| t >= 2).unwrap_or(false);
+        let is_color = self
+            .get_val::<i32>("sensortype")
+            .map(|t| t >= 2)
+            .unwrap_or(false);
 
         self.sensor_width = sensor_w;
         self.sensor_height = sensor_h;
@@ -369,8 +388,11 @@ impl CameraBackend for AlpacaCamera {
         }
         let gain: Option<i32> = self.get_val("gain").ok();
         let sensor_temp_c: Option<f64> = self.get_val("ccdtemperature").ok();
-        let e_per_adu: Option<f32> =
-            self.get_val::<f64>("electronsperadu").ok().filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32);
+        let e_per_adu: Option<f32> = self
+            .get_val::<f64>("electronsperadu")
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v as f32);
 
         let info = CameraInfo {
             name,
@@ -390,7 +412,11 @@ impl CameraBackend for AlpacaCamera {
             is_color,
             adc_bits: None,
             e_per_adu,
-            e_per_adu_note: if e_per_adu.is_some() { "alpaca: ElectronsPerADU at connect" } else { "" },
+            e_per_adu_note: if e_per_adu.is_some() {
+                "alpaca: ElectronsPerADU at connect"
+            } else {
+                ""
+            },
         };
         self.info = Some(info.clone());
         Ok(info)
@@ -435,7 +461,10 @@ impl CameraBackend for AlpacaCamera {
             info.pixel_size_um = base_px * eff_bin as f64;
             return Ok(info.clone());
         }
-        Err(anyhow!("Kamera nicht verbunden"))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "Camera not connected",
+            "Kamera nicht verbunden"
+        )))
     }
 
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
@@ -481,7 +510,10 @@ impl CameraBackend for AlpacaCamera {
             }
             if Instant::now() > deadline {
                 let _ = self.put_form("abortexposure", &[]);
-                return Err(anyhow!("Timeout beim Warten auf ImageReady"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Timeout waiting for ImageReady",
+                    "Timeout beim Warten auf ImageReady"
+                )));
             }
             thread::sleep(Duration::from_millis(12));
         }
@@ -498,7 +530,10 @@ impl CameraBackend for AlpacaCamera {
             .get(&url)
             .header("Accept", "application/imagebytes, application/json")
             .send()
-            .context("Fehler beim Abrufen von imagearray")?;
+            .context(crate::ui::i18n::t(
+                "Error fetching imagearray",
+                "Fehler beim Abrufen von imagearray",
+            ))?;
         let content_type = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -508,13 +543,12 @@ impl CameraBackend for AlpacaCamera {
         let bytes = resp.bytes()?;
         let readout_ms = t_read.elapsed().as_secs_f32() * 1000.0;
 
-        let (width, height, pixels) = if content_type.contains("json")
-            || bytes.first().copied() == Some(b'{')
-        {
-            decode_image_json(&bytes)?
-        } else {
-            decode_image_bytes(&bytes)?
-        };
+        let (width, height, pixels) =
+            if content_type.contains("json") || bytes.first().copied() == Some(b'{') {
+                decode_image_json(&bytes)?
+            } else {
+                decode_image_bytes(&bytes)?
+            };
         let max_adu = self.info.as_ref().map(|i| i.max_adu).unwrap_or(65535);
 
         Ok(CameraFrame {
@@ -536,9 +570,8 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     if buf.len() < 44 {
         return Err(anyhow!("ImageBytes-Antwort zu kurz ({} Bytes)", buf.len()));
     }
-    let read_i32 = |off: usize| -> i32 {
-        i32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
-    };
+    let read_i32 =
+        |off: usize| -> i32 { i32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) };
 
     let err_num = read_i32(4);
     if err_num != 0 {
@@ -556,7 +589,10 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     };
 
     if width == 0 || height == 0 || data_start > buf.len() {
-        return Err(anyhow!("Ungültige Bilddimensionen: {width}x{height}"));
+        return Err(anyhow!(crate::ui::i18n::l10n!(
+            "Invalid image dimensions: {width}x{height}",
+            "Ungültige Bilddimensionen: {width}x{height}"
+        )));
     }
 
     let raw = &buf[data_start..];
@@ -566,20 +602,22 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
         2 | 4 | 9 => 4, // Int32 / Single / UInt32
         3 => 8,         // Double
         other => {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Unsupported TransmissionElementType: {other}",
                 "Nicht unterstützter TransmissionElementType: {other}"
-            ));
+            )));
         }
     };
 
     let n_px = width * height;
     let required = n_px * planes * elem_size;
     if raw.len() < required {
-        return Err(anyhow!(
+        return Err(anyhow!(crate::ui::i18n::l10n!(
+            "ImageBytes payload incomplete ({} < {} bytes)",
             "ImageBytes-Payload unvollständig ({} < {} Bytes)",
             raw.len(),
             required
-        ));
+        )));
     }
 
     let read_sample = |idx: usize| -> f64 {
@@ -626,27 +664,34 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
 /// JSON-Fallback für Alpaca-Server, die `application/imagebytes` nicht unterstützen.
 /// Erwartet `{"Value": [[...]], "ErrorNumber": 0, ...}` im Alpaca-Spaltenlayout `[x][y]` (oder `[x][y][c]`).
 pub fn decode_image_json(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
-    let v: serde_json::Value =
-        serde_json::from_slice(buf).context("Ungültige JSON-Antwort von imagearray")?;
+    let v: serde_json::Value = serde_json::from_slice(buf).context(crate::ui::i18n::t(
+        "Invalid JSON response from imagearray",
+        "Ungültige JSON-Antwort von imagearray",
+    ))?;
     let err_num = v.get("ErrorNumber").and_then(|e| e.as_i64()).unwrap_or(0);
     if err_num != 0 {
         let msg = v
             .get("ErrorMessage")
             .and_then(|m| m.as_str())
-            .unwrap_or("Alpaca-Fehler");
+            .unwrap_or(crate::ui::i18n::t("Alpaca error", "Alpaca-Fehler"));
         return Err(anyhow!("Alpaca imagearray #{err_num}: {msg}"));
     }
-    let cols = v
-        .get("Value")
-        .and_then(|a| a.as_array())
-        .ok_or_else(|| anyhow!("Fehlendes Value-Array in JSON imagearray"))?;
+    let cols = v.get("Value").and_then(|a| a.as_array()).ok_or_else(|| {
+        anyhow!(crate::ui::i18n::l10n!(
+            "Missing Value array in JSON imagearray",
+            "Fehlendes Value-Array in JSON imagearray"
+        ))
+    })?;
     let width = cols.len();
     if width == 0 {
         return Err(anyhow!("Leeres imagearray"));
     }
     let height = cols[0].as_array().map(|a| a.len()).unwrap_or(0);
     if height == 0 {
-        return Err(anyhow!("Ungültige imagearray-Höhe"));
+        return Err(anyhow!(crate::ui::i18n::l10n!(
+            "Invalid imagearray height",
+            "Ungültige imagearray-Höhe"
+        )));
     }
 
     let mut out = vec![0u16; width * height];
@@ -696,6 +741,13 @@ pub enum CameraCmd {
         dec_dir: Option<u8>,
         dec_ms: u32,
     },
+    /// Die Oberfläche hat Bild `frame_id` ausgewertet und ihren Puls (falls nötig) schon
+    /// geschickt. `sync_next`: vor der nächsten Belichtung auf diese Bestätigung warten, weil
+    /// die Pulse über den ST-4-Port der Kamera laufen (sonst rutscht der Puls eine Belichtung).
+    FrameDone {
+        frame_id: u64,
+        sync_next: bool,
+    },
 }
 
 pub enum CameraEvent {
@@ -704,7 +756,21 @@ pub enum CameraEvent {
     Temperature(Option<f64>),
     Disconnected,
     Frame(CameraFrame),
+    /// Schwerer Fehler: Verbinden oder Auslesen gescheitert, die Belichtungsschleife steht.
     Error(String),
+    /// Nebenfehler (Puls, Gain, Binning, einzelner Auslesefehler): die Schleife läuft weiter.
+    Warning(String),
+}
+
+/// Höchstwartezeit auf [`CameraCmd::FrameDone`], wenn die Pulse über die Kamera laufen.
+const PULSE_SYNC_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Wartezeit nach jedem Bild ohne Synchronisierung (Puls über die Montierung).
+const PULSE_WINDOW: Duration = Duration::from_millis(40);
+/// Aufeinanderfolgende Auslesefehler, ab denen die Schleife stoppt.
+const MAX_CAPTURE_FAILURES: u32 = 3;
+
+fn tr(en: &str, de: &str) -> String {
+    crate::ui::i18n::t(en, de).to_string()
 }
 
 /// Höchstzahl gesendeter, aber von der Oberfläche noch nicht abgeholter Bilder. Darüber verwirft
@@ -758,11 +824,14 @@ impl CameraWorker {
             let mut exposure_s = 1.0_f64;
             let mut frame_id = 0_u64;
             let mut last_temp_poll = Instant::now();
+            let mut pulse_sync = false;
+            let mut capture_failures = 0_u32;
 
             let handle_cmd = |cmd: CameraCmd,
                               cam: &mut Option<Box<dyn CameraBackend>>,
                               looping: &mut bool,
-                              exposure_s: &mut f64| {
+                              exposure_s: &mut f64,
+                              pulse_sync: &mut bool| {
                 match cmd {
                     CameraCmd::Connect(target) => {
                         if let Some(mut old) = cam.take() {
@@ -815,6 +884,15 @@ impl CameraWorker {
                                 binning,
                                 gain,
                             } => Ok(Box::new(SvbonyCamera::new(camera_index, binning, gain))),
+                            CameraConnectTarget::StarlightNative {
+                                camera_index,
+                                binning,
+                            } => Ok(Box::new(StarlightCamera::new(camera_index, binning))),
+                            CameraConnectTarget::MoravianNative {
+                                camera_index,
+                                binning,
+                                gain,
+                            } => Ok(Box::new(MoravianCamera::new(camera_index, binning, gain))),
                         };
 
                         match backend_res.and_then(|mut b| {
@@ -856,8 +934,9 @@ impl CameraWorker {
                                     let _ = ev_tx.send(CameraEvent::InfoUpdated(info));
                                 }
                                 Err(e) => {
-                                    let _ = ev_tx.send(CameraEvent::Error(format!(
-                                        "Binning-Fehler: {e:#}"
+                                    let _ = ev_tx.send(CameraEvent::Warning(format!(
+                                        "{}: {e:#}",
+                                        tr("Binning error", "Binning-Fehler")
                                     )));
                                 }
                             }
@@ -866,8 +945,9 @@ impl CameraWorker {
                     CameraCmd::SetGain(gain) => {
                         if let Some(c) = cam.as_mut() {
                             if let Err(e) = c.set_gain(gain) {
-                                let _ = ev_tx.send(CameraEvent::Error(format!(
-                                    "Gain-Fehler: {e:#}"
+                                let _ = ev_tx.send(CameraEvent::Warning(format!(
+                                    "{}: {e:#}",
+                                    tr("Gain error", "Gain-Fehler")
                                 )));
                             }
                         }
@@ -879,66 +959,116 @@ impl CameraWorker {
                         dec_ms,
                     } => {
                         if let Some(c) = cam.as_mut() {
-                            if let Some(dir) = ra_dir {
-                                if let Err(e) = c.pulse_guide(dir, ra_ms) {
-                                    let _ = ev_tx.send(CameraEvent::Error(format!(
-                                        "RA-PulseGuide (ST-4) Fehler: {e:#}"
-                                    )));
-                                }
-                            }
-                            if let Some(dir) = dec_dir {
-                                if let Err(e) = c.pulse_guide(dir, dec_ms) {
-                                    let _ = ev_tx.send(CameraEvent::Error(format!(
-                                        "DEC-PulseGuide (ST-4) Fehler: {e:#}"
-                                    )));
-                                }
+                            let ra = ra_dir.map(|d| (d, ra_ms));
+                            let dec = dec_dir.map(|d| (d, dec_ms));
+                            if let Err(e) = c.pulse_guide_axes(ra, dec) {
+                                let _ = ev_tx.send(CameraEvent::Warning(format!(
+                                    "{}: {e:#}",
+                                    tr(
+                                        "Guide pulse (ST-4) failed",
+                                        "Guide-Puls (ST-4) fehlgeschlagen"
+                                    )
+                                )));
                             }
                         }
+                    }
+                    CameraCmd::FrameDone { sync_next, .. } => {
+                        *pulse_sync = sync_next;
                     }
                 }
             };
 
             loop {
                 while let Ok(cmd) = cmd_rx.try_recv() {
-                    handle_cmd(cmd, &mut cam, &mut looping, &mut exposure_s);
+                    handle_cmd(
+                        cmd,
+                        &mut cam,
+                        &mut looping,
+                        &mut exposure_s,
+                        &mut pulse_sync,
+                    );
                 }
 
-                if looping {
-                    if let Some(c) = cam.as_mut() {
-                        frame_id += 1;
-                        match c.capture_frame(frame_id, exposure_s) {
-                            Ok(frame) => {
-                                if queued_bg.load(Ordering::Acquire) >= MAX_QUEUED_FRAMES {
-                                    // Oberfläche holt nicht ab: Bild verwerfen statt puffern
-                                    dropped_bg.fetch_add(1, Ordering::Relaxed);
-                                } else {
-                                    queued_bg.fetch_add(1, Ordering::AcqRel);
-                                    let _ = ev_tx.send(CameraEvent::Frame(frame));
-                                }
-                                // Kurzes Zeitfenster (max. 40 ms), damit ONNX + Kalman ihren
-                                // PulseGuide-Befehl noch VOR der nächsten Belichtung absetzen können
-                                if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(40)) {
-                                    handle_cmd(cmd, &mut cam, &mut looping, &mut exposure_s);
-                                }
-                            }
-                            Err(e) => {
-                                looping = false;
-                                let _ = ev_tx
-                                    .send(CameraEvent::Error(format!("Capture-Fehler: {e:#}")));
-                            }
-                        }
-                    } else {
-                        looping = false;
+                // Temperatur alle 5 s, auch während der Belichtungsschleife (gekühlte Kameras)
+                if let Some(c) = cam.as_mut() {
+                    if last_temp_poll.elapsed() >= Duration::from_secs(5) {
+                        last_temp_poll = Instant::now();
+                        let t = c.read_temperature();
+                        let _ = ev_tx.send(CameraEvent::Temperature(t));
                     }
-                } else {
-                    if let Some(c) = cam.as_mut() {
-                        if last_temp_poll.elapsed() >= Duration::from_secs(5) {
-                            last_temp_poll = Instant::now();
-                            let t = c.read_temperature();
-                            let _ = ev_tx.send(CameraEvent::Temperature(t));
-                        }
-                    }
+                }
+
+                if !looping {
+                    capture_failures = 0;
                     thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                let Some(c) = cam.as_mut() else {
+                    looping = false;
+                    continue;
+                };
+                frame_id += 1;
+                match c.capture_frame(frame_id, exposure_s) {
+                    Ok(frame) => {
+                        capture_failures = 0;
+                        let sent = if queued_bg.load(Ordering::Acquire) >= MAX_QUEUED_FRAMES {
+                            // Oberfläche holt nicht ab: Bild verwerfen statt puffern
+                            dropped_bg.fetch_add(1, Ordering::Relaxed);
+                            false
+                        } else {
+                            queued_bg.fetch_add(1, Ordering::AcqRel);
+                            let _ = ev_tx.send(CameraEvent::Frame(frame));
+                            true
+                        };
+                        // Vor der nächsten Belichtung auf den Puls zu diesem Bild warten. Laufen die
+                        // Pulse über die Kamera, bis die Oberfläche das Bild bestätigt (höchstens
+                        // PULSE_SYNC_TIMEOUT), sonst nur ein kurzes Zeitfenster.
+                        let wait = if pulse_sync {
+                            PULSE_SYNC_TIMEOUT
+                        } else {
+                            PULSE_WINDOW
+                        };
+                        let deadline = Instant::now() + wait;
+                        while sent && looping && cam.is_some() {
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            let Ok(cmd) = cmd_rx.recv_timeout(left) else {
+                                break;
+                            };
+                            let done = matches!(cmd, CameraCmd::FrameDone { frame_id: f, .. } if f == frame_id);
+                            handle_cmd(
+                                cmd,
+                                &mut cam,
+                                &mut looping,
+                                &mut exposure_s,
+                                &mut pulse_sync,
+                            );
+                            if done {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        capture_failures += 1;
+                        if capture_failures >= MAX_CAPTURE_FAILURES {
+                            looping = false;
+                            capture_failures = 0;
+                            let _ = ev_tx.send(CameraEvent::Error(format!(
+                                "{} ({MAX_CAPTURE_FAILURES}x): {e:#}",
+                                tr("Capture failed", "Auslesen fehlgeschlagen")
+                            )));
+                        } else {
+                            let _ = ev_tx.send(CameraEvent::Warning(format!(
+                                "{} ({capture_failures}/{MAX_CAPTURE_FAILURES}), {}: {e:#}",
+                                tr("Capture failed", "Auslesen fehlgeschlagen"),
+                                tr("retrying", "neuer Versuch")
+                            )));
+                            c.abort_exposure();
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                    }
                 }
             }
         });

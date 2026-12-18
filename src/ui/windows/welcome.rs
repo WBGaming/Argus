@@ -16,7 +16,7 @@ pub(in crate::ui) enum TourAnchor {
     TabAi,
     TabWizard,
     TabHelp,
-    Language,
+    Settings,
     SidebarCapture,
     Graph,
 }
@@ -70,8 +70,8 @@ const STEPS: &[TourStep] = &[
         extra: StepExtra::None,
         title: ("Connect your hardware here", "Hier verbindest du deine Hardware"),
         body: (
-            "Guide camera, mount and optional rotator. Argus talks natively to ZWO, QHY, Player One, ToupTek (Omegon, Altair, Ogma) and SVBONY cameras, plus ASCOM Alpaca, ASCOM (Windows), INDI and ST-4 via the camera.\n\nAlso enter focal length and pixel size so I can measure in arcseconds.",
-            "Guide-Kamera, Montierung und optional ein Rotator. Argus spricht direkt mit Kameras von ZWO, QHY, Player One, ToupTek (Omegon, Altair, Ogma) und SVBONY sowie über ASCOM Alpaca, ASCOM (Windows), INDI und ST-4 über die Kamera.\n\nTrage außerdem Brennweite und Pixelgröße ein, damit ich in Bogensekunden messen kann.",
+            "Guide camera, mount and optional rotator. Argus talks natively to ZWO, QHY, Player One, ToupTek (Omegon, Altair, Ogma), SVBONY, Starlight Xpress and Moravian cameras, plus ASCOM Alpaca, ASCOM (Windows), INDI and ST-4 via the camera.\n\nAlso enter focal length and pixel size so I can measure in arcseconds.",
+            "Guide-Kamera, Montierung und optional ein Rotator. Argus spricht direkt mit Kameras von ZWO, QHY, Player One, ToupTek (Omegon, Altair, Ogma), SVBONY, Starlight Xpress und Moravian sowie über ASCOM Alpaca, ASCOM (Windows), INDI und ST-4 über die Kamera.\n\nTrage außerdem Brennweite und Pixelgröße ein, damit ich in Bogensekunden messen kann.",
         ),
     },
     TourStep {
@@ -97,8 +97,8 @@ const STEPS: &[TourStep] = &[
         extra: StepExtra::None,
         title: ("Choose your AI", "Wähle deine KI"),
         body: (
-            "Here you pick the Stage-1 star model and tune swarm fusion, the temporal corrector and PPEC.\n\nRule of thumb: Pro for most PCs, Flash or Flash Lite for mini PCs and Raspberry Pi, Ultra for fast desktop CPUs. The CPU Benchmark tab tells you what your machine can handle.",
-            "Hier wählst du das Stern-Modell der Stufe 1 und stellst Schwarm-Fusion, zeitlichen Korrektor und PPEC ein.\n\nFaustregel: Pro für die meisten PCs, Flash oder Flash Lite für Mini-PCs und Raspberry Pi, Ultra für schnelle Desktop-CPUs. Der Tab CPU-Benchmark zeigt dir, was dein Rechner schafft.",
+            "Here you pick the Stage-1 star model and tune swarm fusion, the temporal corrector and PPEC.\n\nRule of thumb: Pro for most PCs, Flash or Flash Lite for mini PCs and Raspberry Pi, Ultra for fast desktop CPUs. The Performance tab tells you what your machine can handle.",
+            "Hier wählst du das Stern-Modell der Stufe 1 und stellst Schwarm-Fusion, zeitlichen Korrektor und PPEC ein.\n\nFaustregel: Pro für die meisten PCs, Flash oder Flash Lite für Mini-PCs und Raspberry Pi, Ultra für schnelle Desktop-CPUs. Der Tab Performance zeigt dir, was dein Rechner schafft.",
         ),
     },
     TourStep {
@@ -239,9 +239,9 @@ impl ArgusApp {
         self.active_tab = ActiveTab::LiveViewport;
         self.cfg.welcome_done = true;
         self.save_config();
-        // Ohne lokale Modelle direkt den Cloud-Hub öffnen (verbindet sich erst nach Klick)
+        // Ohne lokale Modelle direkt den Cloud-Tab öffnen (verbindet sich erst nach Klick)
         if !self.model_mgr.is_loaded() {
-            self.show_cloud_window = true;
+            self.active_tab = ActiveTab::Cloud;
         }
     }
 
@@ -420,8 +420,8 @@ impl ArgusApp {
                                 }
                                 ui.label(
                                     egui::RichText::new(t(
-                                        "Off by default. You can change this any time in the Cloud window.",
-                                        "Standardmäßig aus. Du kannst das jederzeit im Cloud-Fenster ändern.",
+                                        "Off by default. You can change this any time in the Cloud tab.",
+                                        "Standardmäßig aus. Du kannst das jederzeit im Cloud-Tab ändern.",
                                     ))
                                     .small()
                                     .color(Color32::from_rgb(140, 155, 175)),

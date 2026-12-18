@@ -135,6 +135,9 @@ pub struct StarOrchestrator {
     pub hive: HiveEngine,
     /// Stage-1 Test-Time-Compute / Multipass-Modus (Standard = 1-Pass)
     pub pass_mode: InferencePassMode,
+    /// Profiling des letzten `process_frame`: Stufe-1-Inferenz und Hive-Fusion in ms
+    pub last_stage1_ms: f32,
+    pub last_stage2_ms: f32,
 
     /// Pro-Stern Seeing-Modellierung (gewichtete Form + lokale Seeing-Gewichtung)
     pub seeing_model_enabled: bool,
@@ -267,6 +270,8 @@ impl StarOrchestrator {
             fusion_mode: FusionMode::Classic,
             hive: HiveEngine::new("models/argus_hive.onnx"),
             pass_mode: InferencePassMode::Standard,
+            last_stage1_ms: 0.0,
+            last_stage2_ms: 0.0,
             seeing_model_enabled: true,
             mesh_ban_enabled: true,
             mesh_ban_thresh_px: 1.25,
@@ -574,6 +579,8 @@ impl StarOrchestrator {
         model_mgr: &mut ModelManager,
         plate_scale: f64,
     ) -> Result<Option<GuideMeasurement>> {
+        self.last_stage1_ms = 0.0;
+        self.last_stage2_ms = 0.0;
         if !self.active || !model_mgr.is_loaded() {
             return Ok(None);
         }
@@ -943,6 +950,7 @@ impl StarOrchestrator {
 
             (final_preds, None, total_ms)
         };
+        self.last_stage1_ms = infer_ms;
 
         for (i, (slot, (pred, &(ox, oy)))) in self
             .slots
@@ -1150,7 +1158,8 @@ impl StarOrchestrator {
 
                 let t_hive = Instant::now();
                 let out = self.hive.infer(nv, feats)?;
-                infer_ms += t_hive.elapsed().as_secs_f32() * 1000.0;
+                self.last_stage2_ms = t_hive.elapsed().as_secs_f32() * 1000.0;
+                infer_ms += self.last_stage2_ms;
 
                 let low_w_thresh = 0.25 / (nv as f32);
                 let mut used = 0usize;

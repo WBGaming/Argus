@@ -88,10 +88,16 @@ mod win_impl {
             let wide = to_wide_null(trimmed);
             unsafe {
                 let clsid = CLSIDFromProgID(PCWSTR(wide.as_ptr())).map_err(|e| {
-                    anyhow!("ASCOM-Treiber '{trimmed}' nicht registriert (CLSIDFromProgID): {e}")
+                    anyhow!(crate::ui::i18n::l10n!(
+                        "ASCOM driver '{trimmed}' is not registered (CLSIDFromProgID): {e}",
+                        "ASCOM-Treiber '{trimmed}' nicht registriert (CLSIDFromProgID): {e}"
+                    ))
                 })?;
                 let disp: IDispatch = CoCreateInstance(&clsid, None, CLSCTX_ALL).map_err(|e| {
-                    anyhow!("ASCOM-Treiber '{trimmed}' konnte nicht gestartet werden: {e}")
+                    anyhow!(crate::ui::i18n::l10n!(
+                        "ASCOM driver '{trimmed}' could not be started: {e}",
+                        "ASCOM-Treiber '{trimmed}' konnte nicht gestartet werden: {e}"
+                    ))
                 })?;
                 Ok(Self {
                     disp,
@@ -108,10 +114,11 @@ mod win_impl {
                 self.disp
                     .GetIDsOfNames(&GUID::zeroed(), &ptr, 1, LOCALE_USER_DEFAULT, &mut id)
                     .map_err(|e| {
-                        anyhow!(
+                        anyhow!(crate::ui::i18n::l10n!(
+                            "ASCOM '{}' does not know property/method '{name}': {e}",
                             "ASCOM '{}' kennt Eigenschaft/Methode '{name}' nicht: {e}",
                             self.prog_id
-                        )
+                        ))
                     })?;
             }
             Ok(id)
@@ -159,10 +166,11 @@ mod win_impl {
                 );
                 if let Err(e) = res {
                     let detail = extract_excep(&excep);
-                    return Err(anyhow!(
+                    return Err(anyhow!(crate::ui::i18n::l10n!(
+                        "ASCOM '{}.{name}' failed: {detail} ({e})",
                         "ASCOM '{}.{name}' fehlgeschlagen: {detail} ({e})",
                         self.prog_id
-                    ));
+                    )));
                 }
             }
             Ok(result)
@@ -232,7 +240,10 @@ mod win_impl {
                 x if x == VT_BOOL.0 => Ok(inner.Anonymous.boolVal != 0),
                 x if x == VT_I2.0 => Ok(inner.Anonymous.iVal != 0),
                 x if x == VT_I4.0 => Ok(inner.Anonymous.lVal != 0),
-                other => Err(anyhow!("Kann VARIANT (vt={other}) nicht als bool lesen")),
+                other => Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Cannot read VARIANT (vt={other}) as bool",
+                    "Kann VARIANT (vt={other}) nicht als bool lesen"
+                ))),
             }
         }
     }
@@ -257,7 +268,10 @@ mod win_impl {
                 x if x == VT_UI1.0 => Ok(inner.Anonymous.bVal as i32),
                 x if x == VT_R4.0 => Ok(inner.Anonymous.fltVal.round() as i32),
                 x if x == VT_R8.0 => Ok(inner.Anonymous.dblVal.round() as i32),
-                other => Err(anyhow!("Kann VARIANT (vt={other}) nicht als i32 lesen")),
+                other => Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Cannot read VARIANT (vt={other}) as i32",
+                    "Kann VARIANT (vt={other}) nicht als i32 lesen"
+                ))),
             }
         }
     }
@@ -282,15 +296,21 @@ mod win_impl {
                 x if x == VT_UI2.0 => Ok((inner.Anonymous.iVal as u16) as f64),
                 x if x == VT_UI4.0 => Ok((inner.Anonymous.lVal as u32) as f64),
                 x if x == VT_UI1.0 => Ok(inner.Anonymous.bVal as f64),
-                other => Err(anyhow!("Kann VARIANT (vt={other}) nicht als f64 lesen")),
+                other => Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Cannot read VARIANT (vt={other}) as f64",
+                    "Kann VARIANT (vt={other}) nicht als f64 lesen"
+                ))),
             }
         }
     }
 
     fn variant_to_string(v: &VARIANT) -> Result<String> {
-        BSTR::try_from(v)
-            .map(|b| b.to_string())
-            .map_err(|_| anyhow!("VARIANT ist kein String (BSTR)"))
+        BSTR::try_from(v).map(|b| b.to_string()).map_err(|_| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "VARIANT is not a string (BSTR)",
+                "VARIANT ist kein String (BSTR)"
+            ))
+        })
     }
 
     struct SafeArrayLock {
@@ -302,8 +322,12 @@ mod win_impl {
         unsafe fn lock(psa: *mut SAFEARRAY) -> Result<Self> {
             let mut data: *mut c_void = std::ptr::null_mut();
             unsafe {
-                SafeArrayAccessData(psa, &mut data)
-                    .map_err(|e| anyhow!("SafeArrayAccessData fehlgeschlagen: {e}"))?;
+                SafeArrayAccessData(psa, &mut data).map_err(|e| {
+                    anyhow!(crate::ui::i18n::l10n!(
+                        "SafeArrayAccessData failed: {e}",
+                        "SafeArrayAccessData fehlgeschlagen: {e}"
+                    ))
+                })?;
             }
             Ok(Self { psa, data })
         }
@@ -326,21 +350,26 @@ mod win_impl {
         unsafe {
             let inner = &var.as_raw().Anonymous.Anonymous;
             if (inner.vt & VT_ARRAY.0) == 0 {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM ImageArray is not a SAFEARRAY (vt=0x{:X})",
                     "ASCOM ImageArray ist kein SAFEARRAY (vt=0x{:X})",
                     inner.vt
-                ));
+                )));
             }
             let psa = inner.Anonymous.parray as *mut SAFEARRAY;
             if psa.is_null() {
-                return Err(anyhow!("ASCOM ImageArray SAFEARRAY ist NULL"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM ImageArray SAFEARRAY is NULL",
+                    "ASCOM ImageArray SAFEARRAY ist NULL"
+                )));
             }
 
             let dims = SafeArrayGetDim(psa);
             if dims != 2 && dims != 3 {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM ImageArray has unexpected dimensions: {dims} (expected 2 or 3)",
                     "ASCOM ImageArray hat unerwartete Dimensionen: {dims} (erwartet 2 oder 3)"
-                ));
+                )));
             }
 
             let lb1 = SafeArrayGetLBound(psa, 1)?;
@@ -386,10 +415,11 @@ mod win_impl {
                 elem_vt,
                 VT_I4 | VT_I2 | VT_UI2 | VT_UI4 | VT_UI1 | VT_R4 | VT_R8 | VT_VARIANT
             ) {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Unsupported ASCOM ImageArray element type: vt={}",
                     "Nicht unterstützter ASCOM ImageArray Element-Typ: vt={}",
                     elem_vt.0
-                ));
+                )));
             }
             if total == 0 {
                 return Err(anyhow!("Leeres ImageArray"));
@@ -489,8 +519,14 @@ mod win_impl {
         let mut root = HKEY::default();
         unsafe {
             let flags = windows::Win32::System::Registry::REG_SAM_FLAGS(KEY_READ.0 | wow_flag);
-            if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(wide.as_ptr()), 0, flags, &mut root)
-                .is_err()
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(wide.as_ptr()),
+                0,
+                flags,
+                &mut root,
+            )
+            .is_err()
             {
                 return;
             }
@@ -589,7 +625,10 @@ mod win_impl {
     impl AscomComCamera {
         pub fn new(prog_id: String, binning: u16, gain: Option<i32>) -> Result<Self> {
             if prog_id.trim().is_empty() {
-                return Err(anyhow!("Bitte zuerst einen ASCOM COM Kamera-Treiber wählen."));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Please select an ASCOM COM camera driver first.",
+                    "Bitte zuerst einen ASCOM COM Kamera-Treiber wählen."
+                )));
             }
             Ok(Self {
                 prog_id: prog_id.trim().to_string(),
@@ -640,7 +679,10 @@ mod win_impl {
             let max_adu = obj.get_i32("MaxADU").unwrap_or(65535).max(255) as u32;
             let can_pulse_guide = obj.get_bool("CanPulseGuide").unwrap_or(false);
             let max_bin_x = obj.get_i32("MaxBinX").unwrap_or(4).clamp(1, 4) as u16;
-            let max_bin_y = obj.get_i32("MaxBinY").unwrap_or(max_bin_x as i32).clamp(1, 4) as u16;
+            let max_bin_y = obj
+                .get_i32("MaxBinY")
+                .unwrap_or(max_bin_x as i32)
+                .clamp(1, 4) as u16;
             let supported_bins: Vec<u16> = (1..=max_bin_x.min(max_bin_y)).collect();
             let gain_min = obj.get_i32("GainMin").ok();
             let gain_max = obj.get_i32("GainMax").ok();
@@ -689,7 +731,11 @@ mod win_impl {
                 is_color,
                 adc_bits: None,
                 e_per_adu,
-                e_per_adu_note: if e_per_adu.is_some() { "ascom: ElectronsPerADU at connect" } else { "" },
+                e_per_adu_note: if e_per_adu.is_some() {
+                    "ascom: ElectronsPerADU at connect"
+                } else {
+                    ""
+                },
             };
             self.info = Some(info.clone());
             Ok(info)
@@ -713,10 +759,12 @@ mod win_impl {
             if duration_ms == 0 {
                 return Ok(());
             }
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Kamera nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM camera not connected",
+                    "ASCOM Kamera nicht verbunden"
+                ))
+            })?;
             let _ = obj.call(
                 "PulseGuide",
                 &[var_i32(direction as i32), var_i32(duration_ms as i32)],
@@ -740,14 +788,19 @@ mod win_impl {
                 info.pixel_size_um = base_px * eff_bin as f64;
                 return Ok(info.clone());
             }
-            Err(anyhow!("ASCOM Kamera nicht verbunden"))
+            Err(anyhow!(crate::ui::i18n::l10n!(
+                "ASCOM camera not connected",
+                "ASCOM Kamera nicht verbunden"
+            )))
         }
 
         fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Kamera nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM camera not connected",
+                    "ASCOM Kamera nicht verbunden"
+                ))
+            })?;
             let clamped = if let Some(ref info) = self.info {
                 match (info.gain_min, info.gain_max) {
                     (Some(lo), Some(hi)) => gain.clamp(lo, hi),
@@ -774,10 +827,12 @@ mod win_impl {
         }
 
         fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Kamera nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM camera not connected",
+                    "ASCOM Kamera nicht verbunden"
+                ))
+            })?;
 
             let _ = obj.call("StartExposure", &[var_f64(exposure_s), var_bool(true)])?;
 
@@ -788,7 +843,10 @@ mod win_impl {
                 }
                 if Instant::now() > deadline {
                     let _ = obj.call("AbortExposure", &[]);
-                    return Err(anyhow!("ASCOM COM Timeout beim Warten auf ImageReady"));
+                    return Err(anyhow!(crate::ui::i18n::l10n!(
+                        "ASCOM COM timeout waiting for ImageReady",
+                        "ASCOM COM Timeout beim Warten auf ImageReady"
+                    )));
                 }
                 thread::sleep(Duration::from_millis(12));
             }
@@ -878,10 +936,12 @@ mod win_impl {
         }
 
         fn poll_state(&mut self, state: &mut MountState) -> Result<()> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Montierung nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM mount not connected",
+                    "ASCOM Montierung nicht verbunden"
+                ))
+            })?;
             if let Ok(v) = obj.get_f64("RightAscension") {
                 state.ra_hours = v;
             }
@@ -918,10 +978,12 @@ mod win_impl {
             dec_dir: Option<u8>,
             dec_ms: u32,
         ) -> Result<()> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Montierung nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM mount not connected",
+                    "ASCOM Montierung nicht verbunden"
+                ))
+            })?;
             if let Some(d) = ra_dir {
                 if ra_ms > 0 {
                     let _ = obj.call("PulseGuide", &[var_i32(d as i32), var_i32(ra_ms as i32)])?;
@@ -936,10 +998,12 @@ mod win_impl {
         }
 
         fn slew_to(&mut self, ra_hours: f64, dec_deg: f64) -> Result<()> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Montierung nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM mount not connected",
+                    "ASCOM Montierung nicht verbunden"
+                ))
+            })?;
             let _ = obj.call(
                 "SlewToCoordinatesAsync",
                 &[
@@ -958,34 +1022,41 @@ mod win_impl {
                 .unwrap_or(state.sidereal_time_h);
             let target_ra = (lst + 0.25).rem_euclid(24.0);
             self.slew_to(target_ra, 0.0)?;
-            Ok(format!(
+            Ok(crate::ui::i18n::l10n!(
+                "ASCOM COM: slewing to calibration position (RA {target_ra:.2}h, Dec 0.0°)...",
                 "ASCOM COM: Fahre zur Kalibrier-Position (RA {target_ra:.2}h, Dec 0.0°)..."
             ))
         }
 
         fn trigger_meridian_flip(&mut self, state: &MountState) -> Result<()> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Montierung nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM mount not connected",
+                    "ASCOM Montierung nicht verbunden"
+                ))
+            })?;
             let next_pier = if state.side_of_pier == 0 { 1 } else { 0 };
             obj.set_prop("SideOfPier", var_i32(next_pier))?;
             Ok(())
         }
 
         fn set_tracking(&mut self, on: bool) -> Result<()> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Montierung nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM mount not connected",
+                    "ASCOM Montierung nicht verbunden"
+                ))
+            })?;
             obj.set_prop("Tracking", var_bool(on))
         }
 
         fn abort_slew(&mut self) -> Result<()> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Montierung nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM mount not connected",
+                    "ASCOM Montierung nicht verbunden"
+                ))
+            })?;
             let _ = obj.call("AbortSlew", &[])?;
             Ok(())
         }
@@ -1014,10 +1085,12 @@ mod win_impl {
         }
 
         pub fn poll(&self) -> Result<(f64, bool)> {
-            let obj = self
-                .obj
-                .as_ref()
-                .ok_or_else(|| anyhow!("ASCOM Rotator nicht verbunden"))?;
+            let obj = self.obj.as_ref().ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "ASCOM Rotator not connected",
+                    "ASCOM Rotator nicht verbunden"
+                ))
+            })?;
             let pos = obj.get_f64("Position")?.rem_euclid(360.0);
             let moving = obj.get_bool("IsMoving").unwrap_or(false);
             Ok((pos, moving))
@@ -1046,20 +1119,30 @@ mod non_win_impl {
         Vec::new()
     }
 
-    pub fn open_ascom_chooser(_device_type: &str, _current_prog_id: &str) -> Result<Option<String>> {
-        Err(anyhow!(
+    pub fn open_ascom_chooser(
+        _device_type: &str,
+        _current_prog_id: &str,
+    ) -> Result<Option<String>> {
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "ASCOM COM is only available on Windows (on Linux/macOS use INDI or ASCOM Alpaca).",
             "ASCOM COM ist nur unter Windows verfügbar (unter Linux/macOS bitte INDI oder ASCOM Alpaca nutzen)."
-        ))
+        )))
     }
 
     pub fn open_driver_setup_dialog(_prog_id: &str) -> Result<()> {
-        Err(anyhow!("ASCOM COM ist nur unter Windows verfügbar."))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "ASCOM COM is only available on Windows.",
+            "ASCOM COM ist nur unter Windows verfügbar."
+        )))
     }
 
     pub struct AscomComCamera;
     impl AscomComCamera {
         pub fn new(_prog_id: String, _binning: u16, _gain: Option<i32>) -> Result<Self> {
-            Err(anyhow!("ASCOM COM ist nur unter Windows verfügbar."))
+            Err(anyhow!(crate::ui::i18n::l10n!(
+                "ASCOM COM is only available on Windows.",
+                "ASCOM COM ist nur unter Windows verfügbar."
+            )))
         }
     }
     impl CameraBackend for AscomComCamera {
@@ -1121,19 +1204,25 @@ mod non_win_impl {
             Self
         }
         pub fn connect(&mut self) -> Result<(String, f64, bool)> {
-            Err(anyhow!("ASCOM COM Rotator ist nur unter Windows verfügbar."))
+            Err(anyhow!(crate::ui::i18n::l10n!(
+                "ASCOM COM rotator is only available on Windows.",
+                "ASCOM COM Rotator ist nur unter Windows verfügbar."
+            )))
         }
         pub fn poll(&self) -> Result<(f64, bool)> {
-            Err(anyhow!("ASCOM COM Rotator ist nur unter Windows verfügbar."))
+            Err(anyhow!(crate::ui::i18n::l10n!(
+                "ASCOM COM rotator is only available on Windows.",
+                "ASCOM COM Rotator ist nur unter Windows verfügbar."
+            )))
         }
         pub fn disconnect(&mut self) {}
     }
 }
 
-#[cfg(windows)]
-pub use win_impl::*;
 #[cfg(not(windows))]
 pub use non_win_impl::*;
+#[cfg(windows)]
+pub use win_impl::*;
 
 #[cfg(test)]
 mod tests {

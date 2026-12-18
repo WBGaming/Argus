@@ -1,10 +1,13 @@
 //! Seitenleiste, Abschnitt "Regler (Temporal + PPEC)".
 
+use crate::control::backlash::BacklashMode;
 use crate::control::corrector::TemporalMode;
+use crate::control::dec_gate::DecAlgorithm;
 use crate::control::kalman::DecGuideMode;
 use crate::control::ppec::PostSlewPeMode;
 use crate::hardware::MountProtocol;
 use crate::ui::events::guiding_step::calib_warning_text;
+use crate::ui::tabs::calibration::cal_issue_text;
 use crate::ui::{ActiveTab, ArgusApp};
 use crate::ui::i18n::{is_de, t};
 use eframe::egui;
@@ -183,14 +186,16 @@ impl ArgusApp {
                 .text(t("DEC Backlash (ms)", "DEC-Getriebespiel (ms)")),
         );
         if self.controller.params.dec_backlash_ms > 15.0 {
-            ui.add(
-                egui::Slider::new(
-                    &mut self.controller.params.dec_backlash_comp_factor,
-                    0.0..=1.0,
-                )
-                .step_by(0.05)
-                .text(t("Backlash comp.", "Spiel-Komp.")),
-            );
+            if self.controller.params.backlash_mode == BacklashMode::FixedFactor {
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.controller.params.dec_backlash_comp_factor,
+                        0.0..=1.0,
+                    )
+                    .step_by(0.05)
+                    .text(t("Backlash comp.", "Spiel-Komp.")),
+                );
+            }
             if self.controller.last_backlash_kick_ms > 0 {
                 ui.small(if is_de() {
                     format!("⚡ Letzter Backlash-Kick: +{} ms", self.controller.last_backlash_kick_ms)
@@ -199,6 +204,8 @@ impl ArgusApp {
                 });
             }
         }
+
+        self.show_sidebar_advanced(ui);
 
         ui.separator();
         ui.horizontal(|ui| {
@@ -231,6 +238,24 @@ impl ArgusApp {
             hp_label,
             self.orchestrator.banned_objects.len()
         ));
+        if let Some(qc) = self.quick_cal.as_ref() {
+            ui.add(
+                egui::ProgressBar::new(qc.progress())
+                    .text(format!(
+                        "{} ({} ms)",
+                        t("Calibrating while guiding", "Kalibrierung beim Guiden"),
+                        qc.pulse_ms()
+                    )),
+            );
+        } else if !self.calib_matrix.valid {
+            ui.colored_label(
+                egui::Color32::from_rgb(235, 203, 139),
+                t(
+                    "⚠ Not calibrated: Argus calibrates when guiding starts",
+                    "⚠ Nicht kalibriert: Argus kalibriert beim Guiding-Start",
+                ),
+            );
+        }
 
         if let Some(msg) = self.dark_missing_warning.clone() {
             ui.colored_label(egui::Color32::from_rgb(235, 203, 139), format!("⚠ {msg}"));
@@ -250,6 +275,21 @@ impl ArgusApp {
                 }
                 if ui.small_button(t("✖ Dismiss", "✖ Quittieren")).clicked() {
                     self.calib_health.clear_warning();
+                }
+            });
+        }
+
+        if let Some(issue) = self.calib_issues.first() {
+            ui.colored_label(
+                egui::Color32::from_rgb(235, 203, 139),
+                format!("⚠ {}", cal_issue_text(issue)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button(t("Open calibration", "Kalibrierung öffnen")).clicked() {
+                    self.active_tab = ActiveTab::Wizard;
+                }
+                if ui.small_button(t("✖ Dismiss", "✖ Quittieren")).clicked() {
+                    self.calib_issues.clear();
                 }
             });
         }
@@ -312,5 +352,94 @@ impl ArgusApp {
                 }
             });
         }
+    }
+
+    /// Aufklappbarer Bereich mit den wählbaren Verfahren (Standard = bisheriges Argus-Verhalten).
+    fn show_sidebar_advanced(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new(t("Advanced guiding", "Erweitertes Guiding"))
+            .id_salt("sidebar_advanced_guiding")
+            .default_open(false)
+            .show(ui, |ui| {
+                let p = &mut self.controller.params;
+
+                ui.small(t("DEC direction decision:", "DEC-Richtungsentscheid:"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut p.dec_algorithm, DecAlgorithm::ArgusClassic, "Argus")
+                        .on_hover_text(t(
+                            "Default: Kalman estimate with hysteresis.",
+                            "Standard: Kalman-Schätzung mit Hysterese.",
+                        ));
+                    ui.selectable_value(&mut p.dec_algorithm, DecAlgorithm::ResistSwitch, "Resist Switch")
+                        .on_hover_text(t(
+                            "Like PHD2: switches direction only after several frames agree, large jumps immediately.",
+                            "Wie PHD2: Richtungswechsel erst, wenn mehrere Bilder übereinstimmen, große Sprünge sofort.",
+                        ));
+                    ui.selectable_value(&mut p.dec_algorithm, DecAlgorithm::Sequential, t("Sequential", "Sequenziell"))
+                        .on_hover_text(t(
+                            "Statistical test (CUSUM) against the measured noise: fewest direction changes, slightly higher RMS.",
+                            "Statistischer Test (CUSUM) gegen das gemessene Rauschen: die wenigsten Richtungswechsel, etwas höherer RMS.",
+                        ));
+                });
+
+                ui.small(t("Backlash compensation:", "Spiel-Kompensation:"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut p.backlash_mode, BacklashMode::FixedFactor, t("Fixed factor", "Fester Anteil"))
+                        .on_hover_text(t(
+                            "Default: a fixed share of the measured backlash on each DEC reversal.",
+                            "Standard: fester Anteil des gemessenen Spiels bei jedem DEC-Richtungswechsel.",
+                        ));
+                    ui.selectable_value(&mut p.backlash_mode, BacklashMode::Adaptive, t("Adaptive", "Lernend"))
+                        .on_hover_text(t(
+                            "Learns the backlash from the star motion after each reversal and lowers it when the kick overshoots.",
+                            "Lernt das Spiel aus der Sternbewegung nach jedem Wechsel und senkt es, wenn der Kick überschießt.",
+                        ));
+                });
+                if p.backlash_mode == BacklashMode::Adaptive {
+                    let b = &self.controller.backlash;
+                    ui.small(if is_de() {
+                        format!("Gelernt: {:.0} ± {:.0} ms ({} Messungen)", b.estimate_ms, b.sigma_ms, b.events)
+                    } else {
+                        format!("Learned: {:.0} ± {:.0} ms ({} measurements)", b.estimate_ms, b.sigma_ms, b.events)
+                    });
+                }
+
+                let p = &mut self.controller.params;
+                ui.checkbox(
+                    &mut p.innovation_gate,
+                    t("Reject outlier frames", "Ausreißer-Bilder verwerfen"),
+                )
+                .on_hover_text(t(
+                    "Skips a frame whose measurement does not fit the Kalman prediction (chi-square test). Three in a row count as a real jump. Classic temporal mode only.",
+                    "Überspringt ein Bild, dessen Messung nicht zur Kalman-Vorhersage passt (Chi-Quadrat-Test). Drei in Folge gelten als echter Sprung. Nur im klassischen Temporal-Modus.",
+                ));
+                if p.innovation_gate && self.controller.rejected_frames > 0 {
+                    ui.small(if is_de() {
+                        format!("Verworfen: {} Bilder", self.controller.rejected_frames)
+                    } else {
+                        format!("Rejected: {} frames", self.controller.rejected_frames)
+                    });
+                }
+
+                let p = &mut self.controller.params;
+                ui.add(
+                    egui::Slider::new(&mut p.max_ra_ms, 100..=3000)
+                        .step_by(50.0)
+                        .text(t("Max RA pulse (ms)", "Max. RA-Puls (ms)")),
+                );
+                ui.add(
+                    egui::Slider::new(&mut p.max_dec_ms, 100..=3000)
+                        .step_by(50.0)
+                        .text(t("Max DEC pulse (ms)", "Max. DEC-Puls (ms)")),
+                );
+                ui.add(
+                    egui::Slider::new(&mut p.guide_rate_dec_arcsec_s, 0.0..=15.0)
+                        .step_by(0.25)
+                        .text(t("DEC guide rate (\"/s)", "DEC-Guide-Rate (\"/s)")),
+                )
+                .on_hover_text(t(
+                    "0 = same as RA. Set by calibration and mount.",
+                    "0 = wie RA. Wird von Kalibrierung und Montierung gesetzt.",
+                ));
+            });
     }
 }

@@ -112,6 +112,15 @@ impl ArgusApp {
                 binning: self.cfg.hardware.camera_binning,
                 gain: self.cfg.hardware.camera_gain,
             },
+            CameraProtocol::StarlightNative => CameraConnectTarget::StarlightNative {
+                camera_index: self.cfg.hardware.zwo_camera_index,
+                binning: self.cfg.hardware.camera_binning,
+            },
+            CameraProtocol::MoravianNative => CameraConnectTarget::MoravianNative {
+                camera_index: self.cfg.hardware.zwo_camera_index,
+                binning: self.cfg.hardware.camera_binning,
+                gain: self.cfg.hardware.camera_gain,
+            },
         };
         let msg = if is_de() {
             format!("Verbinde Kamera neu ({})...", self.camera_protocol.label())
@@ -160,7 +169,7 @@ impl ArgusApp {
     pub(in crate::ui) fn check_hardware_watchdogs(&mut self) {
         let now = Instant::now();
         // 1) Kamera-Watchdog: wenn Loop aktiv ist, aber > max(3*Exp + 10s, 12s) kein Frame eintrifft
-        if self.looping && self.cam_info.is_some() {
+        if self.looping && self.cam_info.is_some() && self.cam_reconnect.is_none() {
             let timeout_s = (self.exposure_s * 3.0 + 10.0).max(12.0);
             if let Some(last_t) = self.last_cam_frame_at {
                 let stale_s = now.duration_since(last_t).as_secs_f64();
@@ -172,14 +181,24 @@ impl ArgusApp {
                         format!("Camera Watchdog: No frame for {:.0} s (USB/driver hung?) — reconnect recommended", stale_s)
                     };
                     append_session_log("WATCHDOG_CAM", &msg);
-                    self.last_error = Some(msg.clone());
-                    self.status_line = format!("⚠ {msg}");
+                    let reason = if is_de() {
+                        format!("seit {stale_s:.0} s kein Bild")
+                    } else {
+                        format!("no frame for {stale_s:.0} s")
+                    };
+                    if !self.start_camera_reconnect(reason) {
+                        self.last_error = Some(msg.clone());
+                        self.status_line = format!("⚠ {msg}");
+                    }
                 }
             }
         }
 
         // 2) Montierungs-Watchdog: wenn verbunden (nicht ST-4), aber > 15 s keine Telemetrie mehr
-        if self.mount_state.connected && self.mount_protocol != MountProtocol::OnCameraSt4 {
+        if self.mount_state.connected
+            && self.mount_protocol != MountProtocol::OnCameraSt4
+            && self.mount_reconnect.is_none()
+        {
             if let Some(last_hb) = self.last_mount_hb_at {
                 let stale_s = now.duration_since(last_hb).as_secs_f64();
                 if stale_s >= 15.0 && !self.mount_watchdog_tripped {
@@ -190,8 +209,15 @@ impl ArgusApp {
                         format!("Mount Watchdog: No telemetry for {:.0} s — check connection", stale_s)
                     };
                     append_session_log("WATCHDOG_MOUNT", &msg);
-                    self.last_error = Some(msg.clone());
-                    self.status_line = format!("⚠ {msg}");
+                    let reason = if is_de() {
+                        format!("seit {stale_s:.0} s keine Telemetrie")
+                    } else {
+                        format!("no telemetry for {stale_s:.0} s")
+                    };
+                    if !self.start_mount_reconnect(reason) {
+                        self.last_error = Some(msg.clone());
+                        self.status_line = format!("⚠ {msg}");
+                    }
                 }
             }
         }

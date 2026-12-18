@@ -33,6 +33,11 @@ pub struct LiveViewport {
     last_saturated_frac: f32,
     /// Normalisierter Median-Helligkeitswert des letzten Frames (0.0..=1.0)
     last_median_norm: f32,
+    /// Zuletzt angezeigtes Bild, damit Anzeige-Regler (Helligkeit, Glättung, Stretch) sofort
+    /// wirken und nicht erst mit dem nächsten Kamerabild
+    last_frame: Option<CameraFrame>,
+    /// Anzeige-Einstellungen, mit denen die Textur zuletzt berechnet wurde
+    rendered_settings: (bool, bool, f32),
 }
 
 impl LiveViewport {
@@ -51,6 +56,25 @@ impl LiveViewport {
             zoom_tex: None,
             last_saturated_frac: 0.0,
             last_median_norm: 0.0,
+            last_frame: None,
+            rendered_settings: (true, true, DEFAULT_STRETCH_TARGET_BG),
+        }
+    }
+
+    fn display_settings(&self) -> (bool, bool, f32) {
+        (self.auto_stretch, self.display_smooth, self.stretch_target_bg)
+    }
+
+    /// Rechnet die Anzeige aus dem letzten Bild neu, falls ein Anzeige-Regler verändert wurde.
+    pub fn refresh_if_settings_changed(&mut self, ctx: &egui::Context) {
+        if self.display_settings() == self.rendered_settings {
+            return;
+        }
+        if let Some(frame) = self.last_frame.take() {
+            self.render(ctx, &frame);
+            self.last_frame = Some(frame);
+        } else {
+            self.rendered_settings = self.display_settings();
         }
     }
 
@@ -140,8 +164,18 @@ impl LiveViewport {
     }
 
     pub fn update_frame(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
+        self.render(ctx, frame);
+        // Kopie für sofortiges Neuzeichnen bei Regler-Änderung; vorhandenen Puffer wiederverwenden
+        match &mut self.last_frame {
+            Some(f) => f.clone_from(frame),
+            None => self.last_frame = Some(frame.clone()),
+        }
+    }
+
+    fn render(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
         let (color_img, sat_frac, med_norm) =
             build_color_image(frame, self.auto_stretch, self.display_smooth, self.stretch_target_bg);
+        self.rendered_settings = self.display_settings();
         self.frame_size = [frame.width, frame.height];
         self.last_saturated_frac = sat_frac;
         self.last_median_norm = med_norm;

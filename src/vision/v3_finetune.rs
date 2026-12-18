@@ -42,10 +42,6 @@ pub fn detect_v3_flash_arch(model_id: &str) -> Option<&'static str> {
     }
 }
 
-pub fn base_v3_flash_id(arch: &str) -> String {
-    format!("argus_v3_flash_{arch}")
-}
-
 /// Deterministischer Cache-Tag für genau dieses Optik-Setup (z. B. `260mm_29um_refractor_ir685`).
 pub fn specialized_tag(spec: &V3OpticsSpec) -> String {
     let fl = spec.focal_length_mm.round().max(10.0) as u32;

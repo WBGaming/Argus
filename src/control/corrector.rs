@@ -3,6 +3,7 @@ use ndarray::Array3;
 use ort::environment::Environment;
 use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::TensorRef;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -30,8 +31,10 @@ pub fn installed_corrector_variants() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Auswahl im Argus-Client zwischen klassischem Kalman-Filter und Stage-3-KI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TemporalMode {
+    #[default]
     ClassicKalman,
     NeuralCorrector,
 }

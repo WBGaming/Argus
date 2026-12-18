@@ -200,8 +200,12 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         paths.push(PathBuf::from("libPlayerOneCamera.so"));
         paths.push(PathBuf::from("/usr/lib/libPlayerOneCamera.so"));
         paths.push(PathBuf::from("/usr/local/lib/libPlayerOneCamera.so"));
-        paths.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/libPlayerOneCamera.so"));
-        paths.push(PathBuf::from("/usr/lib/aarch64-linux-gnu/libPlayerOneCamera.so"));
+        paths.push(PathBuf::from(
+            "/usr/lib/x86_64-linux-gnu/libPlayerOneCamera.so",
+        ));
+        paths.push(PathBuf::from(
+            "/usr/lib/aarch64-linux-gnu/libPlayerOneCamera.so",
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -218,14 +222,24 @@ fn candidate_library_paths() -> Vec<PathBuf> {
 
 fn load_sdk_from(path: &Path) -> Result<PoaSdk> {
     unsafe {
-        let lib = Library::new(path)
-            .with_context(|| format!("Konnte Player One SDK '{}' nicht laden", path.display()))?;
+        let lib = Library::new(path).with_context(|| {
+            crate::ui::i18n::l10n!(
+                "Could not load Player One SDK '{}'",
+                "Konnte Player One SDK '{}' nicht laden",
+                path.display()
+            )
+        })?;
 
         macro_rules! sym {
             ($name:literal, $ty:ty) => {{
-                let s: libloading::Symbol<'_, $ty> = lib
-                    .get($name)
-                    .with_context(|| format!("Symbol {:?} fehlt in {}", $name, path.display()))?;
+                let s: libloading::Symbol<'_, $ty> = lib.get($name).with_context(|| {
+                    crate::ui::i18n::l10n!(
+                        "Symbol {:?} missing in {}",
+                        "Symbol {:?} fehlt in {}",
+                        $name,
+                        path.display()
+                    )
+                })?;
                 *s
             }};
         }
@@ -268,7 +282,8 @@ fn get_sdk() -> Result<Arc<PoaSdk>> {
                 Err(e) => last_err = format!("{e:#}"),
             }
         }
-        Err(format!(
+        Err(crate::ui::i18n::l10n!(
+            "PlayerOneCamera.dll / libPlayerOneCamera.so not found ({last_err})",
             "PlayerOneCamera.dll / libPlayerOneCamera.so nicht gefunden ({last_err})"
         ))
     });
@@ -345,13 +360,18 @@ impl PlayerOneCamera {
     }
 
     fn apply_roi_and_bin(&mut self, bin: u16) -> Result<(usize, usize, u16)> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("Player One SDK nicht initialisiert"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("Player One Kamera nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One SDK not initialized",
+                "Player One SDK nicht initialisiert"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One camera not open",
+                "Player One Kamera nicht geöffnet"
+            ))
+        })?;
         let bins = parse_bins(&self.prop.bins);
         let eff_bin = if bins.contains(&bin) {
             bin
@@ -373,9 +393,10 @@ impl PlayerOneCamera {
         let _ = unsafe { (sdk.set_bin)(cid, eff_bin as c_int) };
         let rc = unsafe { (sdk.set_size)(cid, eff_w as c_int, eff_h as c_int) };
         if rc != POA_OK {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "POASetImageSize({eff_w}x{eff_h}, bin={eff_bin}) failed (rc={rc})",
                 "POASetImageSize({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen (rc={rc})"
-            ));
+            )));
         }
         let _ = unsafe { (sdk.set_start_pos)(cid, 0, 0) };
         let _ = unsafe { (sdk.set_format)(cid, fmt) };
@@ -390,22 +411,36 @@ impl CameraBackend for PlayerOneCamera {
             let _g = sdk.io_lock.lock().ok();
             let count = unsafe { (sdk.get_count)() };
             if count <= 0 {
-                return Err(anyhow!("Keine Player One Kamera per USB gefunden."));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "No Player One camera found on USB.",
+                    "Keine Player One Kamera per USB gefunden."
+                )));
             }
             let idx = (self.camera_index as c_int).min(count - 1);
             let mut p = PoaCameraProperties::default();
             let rc = unsafe { (sdk.get_props)(idx, &mut p) };
             if rc != POA_OK {
-                return Err(anyhow!("POAGetCameraProperties({idx}) fehlgeschlagen (rc={rc})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "POAGetCameraProperties({idx}) failed (rc={rc})",
+                    "POAGetCameraProperties({idx}) fehlgeschlagen (rc={rc})"
+                )));
             }
             let rc_open = unsafe { (sdk.open)(p.camera_id) };
             if rc_open != POA_OK {
-                return Err(anyhow!("POAOpenCamera({}) fehlgeschlagen (rc={rc_open})", p.camera_id));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "POAOpenCamera({}) failed (rc={rc_open})",
+                    "POAOpenCamera({}) fehlgeschlagen (rc={rc_open})",
+                    p.camera_id
+                )));
             }
             let rc_init = unsafe { (sdk.init)(p.camera_id) };
             if rc_init != POA_OK {
                 let _ = unsafe { (sdk.close)(p.camera_id) };
-                return Err(anyhow!("POAInitCamera({}) fehlgeschlagen (rc={rc_init})", p.camera_id));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "POAInitCamera({}) failed (rc={rc_init})",
+                    "POAInitCamera({}) fehlgeschlagen (rc={rc_init})",
+                    p.camera_id
+                )));
             }
             p
         };
@@ -432,8 +467,7 @@ impl CameraBackend for PlayerOneCamera {
                             let _ = unsafe {
                                 (sdk.set_cfg)(cid, POA_OFFSET, attr.default_value, POA_FALSE)
                             };
-                        } else if attr.config_id == POA_USB_BANDWIDTH_LIMIT
-                            && attr.is_writable != 0
+                        } else if attr.config_id == POA_USB_BANDWIDTH_LIMIT && attr.is_writable != 0
                         {
                             let bw = unsafe {
                                 attr.default_value
@@ -482,13 +516,14 @@ impl CameraBackend for PlayerOneCamera {
                 None
             };
             let mut tv = PoaConfigValue { float_value: 0.0 };
-            let t =
-                if unsafe { (sdk.get_cfg)(cid, POA_TEMPERATURE, &mut tv, &mut is_auto) } == POA_OK {
-                    let v = unsafe { tv.float_value };
-                    if v.is_finite() { Some(v) } else { None }
-                } else {
-                    None
-                };
+            let t = if unsafe { (sdk.get_cfg)(cid, POA_TEMPERATURE, &mut tv, &mut is_auto) }
+                == POA_OK
+            {
+                let v = unsafe { tv.float_value };
+                if v.is_finite() { Some(v) } else { None }
+            } else {
+                None
+            };
             (g, t)
         };
 
@@ -502,7 +537,11 @@ impl CameraBackend for PlayerOneCamera {
             driver_label: format!(
                 "Player One Native ({}, {})",
                 if self.use_raw16 { "RAW16" } else { "RAW8" },
-                if prop.is_usb3_speed != 0 { "USB3" } else { "USB2" }
+                if prop.is_usb3_speed != 0 {
+                    "USB3"
+                } else {
+                    "USB2"
+                }
             ),
             width: eff_w,
             height: eff_h,
@@ -517,7 +556,9 @@ impl CameraBackend for PlayerOneCamera {
             sensor_temp_c: temp_c,
             can_pulse_guide: prop.is_has_st4_port != 0,
             is_color: prop.is_color_camera != 0,
-            adc_bits: u8::try_from(prop.bit_depth).ok().filter(|b| (8..=16).contains(b)),
+            adc_bits: u8::try_from(prop.bit_depth)
+                .ok()
+                .filter(|b| (8..=16).contains(b)),
             e_per_adu: None,
             e_per_adu_note: "",
         };
@@ -529,9 +570,21 @@ impl CameraBackend for PlayerOneCamera {
         self.abort_exposure();
         if let (Some(sdk), Some(cid)) = (self.sdk.as_ref(), self.camera_id.take()) {
             let _g = sdk.io_lock.lock().ok();
-            for cfg in [POA_GUIDE_NORTH, POA_GUIDE_SOUTH, POA_GUIDE_EAST, POA_GUIDE_WEST] {
+            for cfg in [
+                POA_GUIDE_NORTH,
+                POA_GUIDE_SOUTH,
+                POA_GUIDE_EAST,
+                POA_GUIDE_WEST,
+            ] {
                 let _ = unsafe {
-                    (sdk.set_cfg)(cid, cfg, PoaConfigValue { bool_value: POA_FALSE }, POA_FALSE)
+                    (sdk.set_cfg)(
+                        cid,
+                        cfg,
+                        PoaConfigValue {
+                            bool_value: POA_FALSE,
+                        },
+                        POA_FALSE,
+                    )
                 };
             }
             let _ = unsafe { (sdk.close)(cid) };
@@ -550,13 +603,18 @@ impl CameraBackend for PlayerOneCamera {
         if duration_ms == 0 || direction > 3 {
             return Ok(());
         }
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("Player One nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("Player One nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One not connected",
+                "Player One nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One not open",
+                "Player One nicht geöffnet"
+            ))
+        })?;
         let cfg_id = match direction {
             0 => POA_GUIDE_NORTH,
             1 => POA_GUIDE_SOUTH,
@@ -576,7 +634,10 @@ impl CameraBackend for PlayerOneCamera {
                 )
             };
             if rc != POA_OK {
-                return Err(anyhow!("Player One ST-4 Guide fehlgeschlagen (rc={rc})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Player One ST-4 guide failed (rc={rc})",
+                    "Player One ST-4 Guide fehlgeschlagen (rc={rc})"
+                )));
             }
         }
         let sdk_bg = Arc::clone(sdk);
@@ -614,17 +675,25 @@ impl CameraBackend for PlayerOneCamera {
             info.pixel_size_um = base_px * eff_bin as f64;
             return Ok(info.clone());
         }
-        Err(anyhow!("Player One nicht verbunden"))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "Player One not connected",
+            "Player One nicht verbunden"
+        )))
     }
 
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("Player One nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("Player One nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One not connected",
+                "Player One nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One not open",
+                "Player One nicht geöffnet"
+            ))
+        })?;
         let clamped = if let Some(ref info) = self.info {
             match (info.gain_min, info.gain_max) {
                 (Some(lo), Some(hi)) => gain.clamp(lo, hi),
@@ -645,7 +714,10 @@ impl CameraBackend for PlayerOneCamera {
             )
         };
         if rc != POA_OK {
-            return Err(anyhow!("POASetConfig(GAIN={clamped}) fehlgeschlagen (rc={rc})"));
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "POASetConfig(GAIN={clamped}) failed (rc={rc})",
+                "POASetConfig(GAIN={clamped}) fehlgeschlagen (rc={rc})"
+            )));
         }
         if let Some(info) = self.info.as_mut() {
             info.gain = Some(clamped);
@@ -672,18 +744,28 @@ impl CameraBackend for PlayerOneCamera {
     }
 
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
-        let sdk = self
-            .sdk
-            .as_ref()
-            .ok_or_else(|| anyhow!("Player One nicht verbunden"))?;
-        let cid = self
-            .camera_id
-            .ok_or_else(|| anyhow!("Player One nicht geöffnet"))?;
+        let sdk = self.sdk.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One not connected",
+                "Player One nicht verbunden"
+            ))
+        })?;
+        let cid = self.camera_id.ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One not open",
+                "Player One nicht geöffnet"
+            ))
+        })?;
         let (width, height, max_adu) = self
             .info
             .as_ref()
             .map(|i| (i.width, i.height, i.max_adu))
-            .ok_or_else(|| anyhow!("Player One Kamera-Info fehlt"))?;
+            .ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "Player One camera info missing",
+                "Player One Kamera-Info fehlt"
+            ))
+        })?;
 
         let exp_us = (exposure_s * 1_000_000.0).round().clamp(10.0, 60_000_000.0) as c_long;
         {
@@ -697,11 +779,17 @@ impl CameraBackend for PlayerOneCamera {
                 )
             };
             if rc_exp != POA_OK {
-                return Err(anyhow!("POASetConfig(EXPOSURE) fehlgeschlagen (rc={rc_exp})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "POASetConfig(EXPOSURE) failed (rc={rc_exp})",
+                    "POASetConfig(EXPOSURE) fehlgeschlagen (rc={rc_exp})"
+                )));
             }
             let rc_start = unsafe { (sdk.start_exp)(cid, POA_TRUE) };
             if rc_start != POA_OK {
-                return Err(anyhow!("POAStartExposure fehlgeschlagen (rc={rc_start})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "POAStartExposure failed (rc={rc_start})",
+                    "POAStartExposure fehlgeschlagen (rc={rc_start})"
+                )));
             }
         }
 
@@ -712,7 +800,10 @@ impl CameraBackend for PlayerOneCamera {
                 let mut r = POA_FALSE;
                 let rc = unsafe { (sdk.image_ready)(cid, &mut r) };
                 if rc != POA_OK {
-                    return Err(anyhow!("POAImageReady fehlgeschlagen (rc={rc})"));
+                    return Err(anyhow!(crate::ui::i18n::l10n!(
+                        "POAImageReady failed (rc={rc})",
+                        "POAImageReady fehlgeschlagen (rc={rc})"
+                    )));
                 }
                 r != POA_FALSE
             };
@@ -721,7 +812,10 @@ impl CameraBackend for PlayerOneCamera {
             }
             if Instant::now() > deadline {
                 self.abort_exposure();
-                return Err(anyhow!("Player One Timeout beim Warten auf Belichtungsende"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "Player One timeout waiting for end of exposure",
+                    "Player One Timeout beim Warten auf Belichtungsende"
+                )));
             }
             thread::sleep(Duration::from_millis(8));
         }
@@ -731,11 +825,12 @@ impl CameraBackend for PlayerOneCamera {
         let mut raw = vec![0u8; width * height * bytes_per_px];
         {
             let _g = sdk.io_lock.lock().ok();
-            let rc = unsafe {
-                (sdk.get_data)(cid, raw.as_mut_ptr(), raw.len() as c_long, 2000)
-            };
+            let rc = unsafe { (sdk.get_data)(cid, raw.as_mut_ptr(), raw.len() as c_long, 2000) };
             if rc != POA_OK {
-                return Err(anyhow!("POAGetImageData fehlgeschlagen (rc={rc})"));
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "POAGetImageData failed (rc={rc})",
+                    "POAGetImageData fehlgeschlagen (rc={rc})"
+                )));
             }
         }
         let readout_ms = t_read.elapsed().as_secs_f32() * 1000.0;

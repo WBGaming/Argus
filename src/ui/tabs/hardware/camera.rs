@@ -19,6 +19,8 @@ impl ArgusApp {
                     CameraProtocol::PlayerOneNative,
                     CameraProtocol::ToupTekNative,
                     CameraProtocol::SvbonyNative,
+                    CameraProtocol::StarlightNative,
+                    CameraProtocol::MoravianNative,
                     CameraProtocol::Alpaca,
                     CameraProtocol::AscomCom,
                     CameraProtocol::Indi,
@@ -284,7 +286,9 @@ impl ArgusApp {
             CameraProtocol::QhyNative
             | CameraProtocol::PlayerOneNative
             | CameraProtocol::ToupTekNative
-            | CameraProtocol::SvbonyNative => {
+            | CameraProtocol::SvbonyNative
+            | CameraProtocol::StarlightNative
+            | CameraProtocol::MoravianNative => {
                 let (vendor, dll_hint, sdk_status, cams, combo_id) =
                     match self.camera_protocol {
                         CameraProtocol::QhyNative => (
@@ -307,6 +311,20 @@ impl ArgusApp {
                             self.discovery.touptek_sdk_status.as_str(),
                             &self.discovery.touptek_cameras,
                             "touptek_native_cam_combo",
+                        ),
+                        CameraProtocol::StarlightNative => (
+                            "Starlight Xpress",
+                            "USB",
+                            self.discovery.sx_status.as_str(),
+                            &self.discovery.sx_cameras,
+                            "sx_native_cam_combo",
+                        ),
+                        CameraProtocol::MoravianNative => (
+                            "Moravian",
+                            "gXusb.dll",
+                            self.discovery.moravian_sdk_status.as_str(),
+                            &self.discovery.moravian_cameras,
+                            "moravian_native_cam_combo",
                         ),
                         _ => (
                             "SVBONY",
@@ -334,6 +352,25 @@ impl ArgusApp {
                     },
                     format!("{} {show_txt}", if sdk_ok { "✔" } else { "ℹ" }),
                 );
+                if self.camera_protocol == CameraProtocol::StarlightNative && cams.is_empty() {
+                    ui.small(if cfg!(windows) {
+                        t(
+                            "Argus talks to SX cameras directly over USB. On Windows this needs the WinUSB driver for the camera (e.g. installed with Zadig). With the regular SX driver, use the SX ASCOM driver instead.",
+                            "Argus spricht SX-Kameras direkt über USB an. Unter Windows braucht die Kamera dafür den WinUSB-Treiber (z. B. mit Zadig installiert). Mit dem normalen SX-Treiber stattdessen den SX-ASCOM-Treiber verwenden.",
+                        )
+                    } else {
+                        t(
+                            "Argus talks to SX cameras directly over USB. On Linux your user needs write access to the camera (udev rule for vendor 1278).",
+                            "Argus spricht SX-Kameras direkt über USB an. Unter Linux braucht dein Benutzer Schreibrechte auf die Kamera (udev-Regel für Hersteller 1278).",
+                        )
+                    });
+                }
+                if self.camera_protocol == CameraProtocol::MoravianNative && !cfg!(windows) {
+                    ui.small(t(
+                        "Moravian's library for Linux and macOS cannot be loaded at runtime. Use INDI (indi_gxccd) there.",
+                        "Moravians Bibliothek für Linux und macOS lässt sich nicht zur Laufzeit laden. Dort INDI (indi_gxccd) verwenden.",
+                    ));
+                }
                 ui.horizontal(|ui| {
                     ui.label(format!("{vendor} USB:"));
                     ui.add_enabled_ui(self.cam_info.is_none(), |ui| {
@@ -425,11 +462,15 @@ impl ArgusApp {
                 | CameraProtocol::PlayerOneNative
                 | CameraProtocol::ToupTekNative
                 | CameraProtocol::SvbonyNative
+                | CameraProtocol::StarlightNative
+                | CameraProtocol::MoravianNative
         ) {
             let list = match self.camera_protocol {
                 CameraProtocol::QhyNative => &self.discovery.qhy_cameras,
                 CameraProtocol::PlayerOneNative => &self.discovery.poa_cameras,
                 CameraProtocol::ToupTekNative => &self.discovery.touptek_cameras,
+                CameraProtocol::StarlightNative => &self.discovery.sx_cameras,
+                CameraProtocol::MoravianNative => &self.discovery.moravian_cameras,
                 _ => &self.discovery.svb_cameras,
             };
             list.iter()
@@ -591,6 +632,15 @@ impl ArgusApp {
                             gain: self.cfg.hardware.camera_gain,
                         },
                         CameraProtocol::SvbonyNative => CameraConnectTarget::SvbonyNative {
+                            camera_index: self.cfg.hardware.zwo_camera_index,
+                            binning: self.cfg.hardware.camera_binning,
+                            gain: self.cfg.hardware.camera_gain,
+                        },
+                        CameraProtocol::StarlightNative => CameraConnectTarget::StarlightNative {
+                            camera_index: self.cfg.hardware.zwo_camera_index,
+                            binning: self.cfg.hardware.camera_binning,
+                        },
+                        CameraProtocol::MoravianNative => CameraConnectTarget::MoravianNative {
                             camera_index: self.cfg.hardware.zwo_camera_index,
                             binning: self.cfg.hardware.camera_binning,
                             gain: self.cfg.hardware.camera_gain,

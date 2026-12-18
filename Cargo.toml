@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.9.6"
+version = "0.9.7"
 edition = "2024"
 description = "Native Rust multi-star autoguider with 2D seeing AI, adaptive PPEC, comet vector tracking, and N.I.N.A./INDI integration"
 homepage = "https://argusguiding.com"
@@ -15,6 +15,7 @@ ed25519-dalek = "2"
 flate2 = "1"
 libloading = "0.8"
 ndarray = "0.17"
+nusb = "0.2"
 ort = { version = "2.0.0-rc.15", features = ["ndarray"] }
 quick-xml = "0.37"
 rayon = "1"

@@ -1,14 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod calibration;
-mod cloud;
-mod config;
-mod control;
-mod hardware;
-mod orchestrator;
-mod ui;
-mod updater;
-mod vision;
+// Alle Module kommen aus der Bibliothek (src/lib.rs), damit sie nur einmal kompiliert werden
+use argus::{config, ui, updater};
 
 use eframe::egui;
 

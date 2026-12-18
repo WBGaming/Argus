@@ -44,7 +44,6 @@ pub struct RelockStatus {
     pub max_s: f64,
     pub confidence: f32,
     pub best_shift_s: f64,
-    pub samples: usize,
     pub status_text: String,
 }
 
@@ -102,6 +101,9 @@ pub struct MountProfile {
     pub slow_enabled: bool,
     pub slow_amp_arcsec: f64,
     pub guide_rate_arcsec_s: f64,
+    /// DEC-Guide-Rate ("/s), 0 = wie RA (ältere Profile)
+    #[serde(default)]
+    pub guide_rate_dec_arcsec_s: f64,
     pub dec_backlash_ms: f64,
     pub camera_angle_deg: f64,
     #[serde(default)]
@@ -112,6 +114,10 @@ pub struct MountProfile {
     pub slow_sig_a: [f64; 2],
     #[serde(default)]
     pub slow_sig_b: [f64; 2],
+    /// Kennung der Montierung (Treiberart + Gerätename) für automatisch verwaltete Profile,
+    /// leer bei von Hand gespeicherten Profilen
+    #[serde(default)]
+    pub mount_key: String,
 }
 
 impl MountProfile {
@@ -166,6 +172,47 @@ impl MountProfile {
         }
         out.sort();
         out
+    }
+
+    /// Profilname des automatisch verwalteten Profils einer Montierung.
+    pub fn auto_name(mount_key: &str) -> String {
+        format!("auto_{}", mount_key.trim())
+    }
+
+    /// Automatisch verwaltetes Profil dieser Montierung, falls vorhanden. Der gespeicherte
+    /// Schlüssel muss genau passen (zwei Namen können denselben Dateinamen ergeben).
+    pub fn load_auto(dir: &str, mount_key: &str) -> Option<Self> {
+        let prof = Self::load(dir, &Self::auto_name(mount_key)).ok()?;
+        (prof.mount_key == mount_key).then_some(prof)
+    }
+
+    /// Enthält eine gelernte PE-Kurve (sonst nur Mechanik-Werte wie das DEC-Spiel).
+    pub fn has_pe_curve(&self) -> bool {
+        let slow_amp = self.slow_sig_a[0].hypot(self.slow_sig_b[0]);
+        (self.slow_enabled && (slow_amp >= 0.25 || self.empirical_table.len() == EMP_BINS))
+            || (self.fast_enabled && self.fast_amp_arcsec >= 0.12)
+    }
+
+    /// Entfernt die PE-Kurve (nur Mechanik-Werte bleiben), `has_pe_curve()` ist danach false.
+    pub fn clear_pe_curve(&mut self) {
+        self.fast_amp_arcsec = 0.0;
+        self.slow_amp_arcsec = 0.0;
+        self.empirical_table.clear();
+        self.slow_sig_a = [0.0; 2];
+        self.slow_sig_b = [0.0; 2];
+    }
+
+    /// Übernimmt die PE-Kurve aus `other` (Perioden, Signatur, Tabelle).
+    pub fn copy_pe_from(&mut self, other: &MountProfile) {
+        self.fast_period_s = other.fast_period_s;
+        self.fast_enabled = other.fast_enabled;
+        self.fast_amp_arcsec = other.fast_amp_arcsec;
+        self.slow_period_s = other.slow_period_s;
+        self.slow_enabled = other.slow_enabled;
+        self.slow_amp_arcsec = other.slow_amp_arcsec;
+        self.empirical_table = other.empirical_table.clone();
+        self.slow_sig_a = other.slow_sig_a;
+        self.slow_sig_b = other.slow_sig_b;
     }
 }
 
@@ -399,7 +446,6 @@ impl AdaptivePpec {
             max_s: self.relock_max_s,
             confidence: self.relock_confidence,
             best_shift_s: self.relock_best_shift_s,
-            samples: self.relock_samples.len(),
             status_text: self.relock_status_text.clone(),
         }
     }
@@ -419,20 +465,7 @@ impl AdaptivePpec {
         self.invalidate_background_results();
 
         if self.signature.valid {
-            // Aktuelle Koeffizienten auf 0 bis zum Einrasten -> drückt niemals phasenverkehrt!
-            self.a = [0.0; K];
-            self.b = [0.0; K];
-            self.empirical_table.clear();
-            self.relock_phase = RelockPhase::Relocking;
-            self.relock_start_t_s = t_s;
-            self.relock_last_eval_t_s = t_s;
-            self.relock_samples.clear();
-            self.relock_confidence = 0.0;
-            self.relock_best_shift_s = 0.0;
-            self.relock_best_scale = 1.0;
-            self.relock_prev_shift_s = None;
-            self.relock_stable_hits = 0;
-            self.relock_ramp_frames = 0;
+            self.start_relock(t_s);
             self.relock_status_text = crate::ui::i18n::t(
                 "Slew detected — mapping new phase onto known mount curve...",
                 "Schwenk erkannt — kartiere neue Phase auf bekannte Montierungskurve...",
@@ -447,6 +480,51 @@ impl AdaptivePpec {
             self.relock_phase = RelockPhase::Inactive;
             self.relock_status_text.clear();
         }
+    }
+
+    /// Startet die Phasensuche auf der gespeicherten Signatur. Die aktuellen Koeffizienten stehen
+    /// bis zum Einrasten auf 0, PPEC drückt also nie phasenverkehrt.
+    fn start_relock(&mut self, t_s: f64) {
+        self.a = [0.0; K];
+        self.b = [0.0; K];
+        self.empirical_table.clear();
+        self.relock_phase = RelockPhase::Relocking;
+        self.relock_start_t_s = t_s;
+        self.relock_last_eval_t_s = t_s;
+        self.relock_samples.clear();
+        self.relock_confidence = 0.0;
+        self.relock_best_shift_s = 0.0;
+        self.relock_best_scale = 1.0;
+        self.relock_prev_shift_s = None;
+        self.relock_stable_hits = 0;
+        self.relock_ramp_frames = 0;
+    }
+
+    /// Nichts gelernt und noch keine Signatur: frischer Zustand (z. B. direkt nach dem Start).
+    pub fn is_fresh(&self) -> bool {
+        self.samples == 0 && !self.signature.valid && self.relock_phase == RelockPhase::Inactive
+    }
+
+    /// Kurvenform bekannt (Profil geladen), Phase aber nicht, weil seitdem nichts gelernt wurde:
+    /// sucht beim Guiding-Start nur die Phase, statt die Perioden neu zu lernen. Bis zum Einrasten
+    /// gibt PPEC keinen Feedforward aus. Liefert true, wenn die Suche gestartet wurde.
+    pub fn begin_relock_if_phase_unknown(&mut self, t_s: f64) -> bool {
+        if !self.signature.valid || self.relock_phase != RelockPhase::Inactive || self.samples > 0 {
+            return false;
+        }
+        self.buckets.clear();
+        self.open_loop_pos = 0.0;
+        self.prev_t_s = None;
+        self.prev_res_ra = None;
+        self.last_refine_t_s = t_s;
+        self.invalidate_background_results();
+        self.start_relock(t_s);
+        self.relock_status_text = crate::ui::i18n::t(
+            "Mount profile loaded — searching the current worm phase...",
+            "Montierungsprofil geladen — suche die aktuelle Schneckenphase...",
+        )
+        .into();
+        true
     }
 
     /// Wendet eine gefundene Phasenverschiebung `shift_s` (inkl. Deklinations-Skalierung `scale`)
@@ -929,6 +1007,7 @@ impl AdaptivePpec {
             slow_enabled: self.slow_enabled,
             slow_amp_arcsec: self.slow_amplitude_arcsec(),
             guide_rate_arcsec_s,
+            guide_rate_dec_arcsec_s: 0.0,
             dec_backlash_ms,
             camera_angle_deg,
             empirical_table: if self.signature.valid && !self.signature.empirical_table.is_empty() {
@@ -939,6 +1018,7 @@ impl AdaptivePpec {
             hot_pixels: hot_pixels.to_vec(),
             slow_sig_a: sa,
             slow_sig_b: sb,
+            mount_key: String::new(),
         }
     }
 
@@ -1265,10 +1345,6 @@ impl AdaptivePpec {
         } else {
             0.0
         }
-    }
-
-    pub fn samples(&self) -> usize {
-        self.samples
     }
 
     pub fn buffer_span_minutes(&self) -> f64 {
@@ -1679,6 +1755,85 @@ mod tests {
             "Schnell-Re-Lock sollte in <= 25 s einrasten (brauchte {:?} s)",
             locked_at
         );
+    }
+
+    /// Profil aus einer früheren Sitzung: Kurve bekannt, Phase unbekannt. Beim Guiding-Start
+    /// startet die Phasensuche ohne Schwenk und rastet auf der verschobenen Schnecke ein.
+    #[test]
+    fn imported_profile_relocks_phase_at_guiding_start() {
+        let p_slow = 480.0;
+        let curve = |t: f64| -> f64 {
+            6.0 * (TAU / p_slow * t + 0.4).sin() + 2.2 * (2.0 * TAU / p_slow * t - 0.8).cos()
+        };
+        let mut first = AdaptivePpec::new(12.2, p_slow);
+        let init: Vec<(f64, f64)> = (0..720).map(|s| (s as f64, curve(s as f64))).collect();
+        first.seed_from_unguided(&init, true, true);
+        assert!(first.has_mount_signature());
+        let prof = first.export_profile("test", 7.5, 300.0, 0.0, &[]);
+        assert!(prof.has_pe_curve());
+
+        // Neue Sitzung: Uhr beginnt bei 0, die Schnecke steht an einer unbekannten Stelle.
+        // An manchen Stellen ist die Kurve über 45 s fast gerade, dann darf die Suche ohne
+        // Ergebnis enden; sie wird beim nächsten Guiding-Start wiederholt.
+        let mut locked_count = 0;
+        for &shift in &[40.0, 173.0, 291.0, 400.0] {
+            let mut ppec = AdaptivePpec::new(12.2, p_slow);
+            assert!(ppec.is_fresh());
+            assert!(!ppec.begin_relock_if_phase_unknown(0.0), "ohne Profil keine Phasensuche");
+            ppec.import_profile(&prof);
+            assert!(!ppec.is_fresh());
+            assert!(ppec.begin_relock_if_phase_unknown(5.0));
+            assert!(ppec.is_relocking());
+            assert!(!ppec.begin_relock_if_phase_unknown(6.0), "läuft schon");
+
+            let t0 = 5.0;
+            let base = curve(t0 + shift);
+            let mut finished = false;
+            for step in 0..60 {
+                let t = t0 + step as f64;
+                if ppec.feed_relock_sample(t, curve(t + shift) - base) {
+                    finished = true;
+                    break;
+                }
+            }
+            assert!(finished, "Suche muss nach spätestens 45 s enden");
+            let st = ppec.relock_status();
+            if st.phase == RelockPhase::Locked {
+                locked_count += 1;
+                let diff = (st.best_shift_s - shift)
+                    .rem_euclid(p_slow)
+                    .min((shift - st.best_shift_s).rem_euclid(p_slow));
+                assert!(diff < 8.0, "falsche Phase eingerastet: {diff:.1} s bei {shift} s");
+                // Phase bekannt: ein weiterer Guiding-Start sucht nicht erneut
+                assert!(!ppec.begin_relock_if_phase_unknown(100.0));
+            } else {
+                assert!(ppec.begin_relock_if_phase_unknown(100.0), "ohne Ergebnis erneut suchen");
+            }
+        }
+        assert!(locked_count >= 2, "nur {locked_count} von 4 Stellungen eingerastet");
+    }
+
+    #[test]
+    fn auto_profile_roundtrip_checks_key() {
+        let dir = std::env::temp_dir().join(format!("argus_auto_prof_{}", std::process::id()));
+        let dir_s = dir.to_string_lossy().to_string();
+        let key = "ASCOM: EQ6-R Pro";
+        let mut prof = AdaptivePpec::new(12.0, 480.0).export_profile(
+            &MountProfile::auto_name(key),
+            7.5,
+            420.0,
+            0.0,
+            &[],
+        );
+        prof.mount_key = key.into();
+        assert!(!prof.has_pe_curve(), "frischer PPEC hat keine Kurve");
+        prof.save(&dir_s).unwrap();
+        let back = MountProfile::load_auto(&dir_s, key).expect("Profil fehlt");
+        assert_eq!(back.dec_backlash_ms, 420.0);
+        // Anderer Name, gleicher Dateiname nach dem Bereinigen (" " und "/" werden beide "_")
+        assert!(MountProfile::load_auto(&dir_s, "ASCOM: EQ6-R/Pro").is_none());
+        assert!(MountProfile::load_auto(&dir_s, "INDI: EQ6-R Pro").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Deterministischer Gauß-Generator (LCG + Box-Muller), damit Tests ohne `rand` reproduzierbar bleiben.

@@ -1,8 +1,8 @@
-//! Datensammel-Modus: Abschnitt im Cloud-Fenster, Rückfrage-Fenster (Hochladen / Später / Löschen)
+//! Datensammel-Modus: Abschnitt im Cloud-Tab, Rückfrage-Fenster (Hochladen / Später / Löschen)
 //! und die Optik-Angaben (Bauart, Öffnung), die in jede Annotation einfließen.
 
 use crate::cloud::dataset::{self, DATASET_DIR};
-use crate::ui::ArgusApp;
+use crate::ui::{ActiveTab, ArgusApp};
 use crate::ui::i18n::{is_de, t};
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
@@ -16,9 +16,29 @@ fn mb(bytes: u64) -> f64 {
 }
 
 impl ArgusApp {
-    /// Bauart und Öffnung der Optik vor der Guide-Kamera (Hardware-Tab und Datensammel-Modus).
+    /// Lichtweg, Bauart und Öffnung der Optik vor der Guide-Kamera (Hardware-Tab und
+    /// Datensammel-Modus). Der interne `telescope_type` folgt aus Lichtweg und Bauart.
     pub(in crate::ui) fn show_optics_detail_controls(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
+        let mut oag = self.cfg.optics.uses_oag();
+        ui.horizontal(|ui| {
+            ui.label(t("Guide light path:", "Lichtweg zur Guide-Kamera:"));
+            ui.selectable_value(&mut oag, false, t("Guide scope", "Leitrohr"))
+                .on_hover_text(t(
+                    "The guide camera sits on its own guide scope.",
+                    "Die Guide-Kamera sitzt an einem eigenen Leitrohr.",
+                ));
+            ui.selectable_value(&mut oag, true, t("OAG (off-axis guider)", "OAG (Off-Axis-Guider)"))
+                .on_hover_text(t(
+                    "The guide camera looks through the main telescope via an off-axis guider. Then enter design and aperture of the main telescope below.",
+                    "Die Guide-Kamera schaut über einen Off-Axis-Guider durch das Hauptteleskop. Dann unten Bauart und Öffnung des Hauptteleskops eintragen.",
+                ));
+        });
+        if oag != self.cfg.optics.uses_oag() {
+            self.cfg.optics.telescope_type = if oag { "oag".into() } else { "refractor".into() };
+            self.cfg.optics.sync_telescope_type();
+            changed = true;
+        }
         ui.horizontal(|ui| {
             ui.label(t("Optical design:", "Bauart der Optik:"));
             let current = self.cfg.optics.optical_design.clone();
@@ -61,10 +81,13 @@ impl ArgusApp {
                 })
                 .response
                 .on_hover_text(t(
-                    "For refractors the lens type matters: achromats without an IR-cut filter show a strong colour halo around the stars.",
-                    "Bei Refraktoren zählt der Linsentyp: Achromate ohne IR-Sperrfilter zeigen einen starken Farbsaum um die Sterne.",
+                    "Design of the optics the guide camera looks through (for an OAG: the main telescope). For refractors the lens type matters: achromats without an IR-cut filter show a strong colour halo around the stars.",
+                    "Bauart der Optik, durch die die Guide-Kamera schaut (beim OAG: das Hauptteleskop). Bei Refraktoren zählt der Linsentyp: Achromate ohne IR-Sperrfilter zeigen einen starken Farbsaum um die Sterne.",
                 ));
         });
+        if changed {
+            self.cfg.optics.sync_telescope_type();
+        }
         ui.horizontal(|ui| {
             ui.label(t("Aperture (mm):", "Öffnung (mm):"));
             if ui
@@ -143,7 +166,7 @@ impl ArgusApp {
         }
     }
 
-    /// Abschnitt "Datensammel-Modus" im Cloud-Fenster.
+    /// Abschnitt "Datensammel-Modus" im Cloud-Tab.
     pub(in crate::ui) fn show_training_mode_section(&mut self, ui: &mut egui::Ui, uploading: bool, progress: f32) {
         // Ausstehende Daten alle paar Sekunden neu zählen (Dateisystem, nicht pro Frame)
         if self.training_pending_at.elapsed() > Duration::from_secs(3) {
@@ -445,7 +468,7 @@ impl ArgusApp {
             1 => {
                 self.upload_training_data();
                 self.show_training_prompt = false;
-                self.show_cloud_window = true;
+                self.active_tab = ActiveTab::Cloud;
             }
             2 => {
                 self.show_training_prompt = false;

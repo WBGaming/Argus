@@ -18,18 +18,34 @@ impl ArgusApp {
                         .set_declination_deg(st.connected.then_some(st.dec_deg));
                     if st.connected {
                         self.last_mount_hb_at = Some(Instant::now());
+                        self.on_mount_reconnected();
                         if self.mount_watchdog_tripped {
                             self.mount_watchdog_tripped = false;
                             append_session_log("INFO", "Montierungs-Telemetrie wieder aktiv.");
                         }
+                    }
+                    // Automatisches Montierungsprofil: beim Verbinden laden, beim Trennen sichern
+                    if st.connected && !self.mount_state.connected {
+                        self.on_mount_connected_profile(&st);
+                    } else if !st.connected && self.mount_state.connected {
+                        self.on_mount_disconnected_profile();
                     }
                     // Bei neuer Verbindung Guide-Rate automatisch von der Montierung übernehmen
                     if st.connected
                         && !self.mount_state.connected
                         && self.cfg.hardware.auto_sync_hardware_optics
                     {
-                        if let Some(gr) = st.guide_rate_ra_as_s {
+                        // Gemessene Kalibrierwerte haben Vorrang vor der Montierungsangabe: die
+                        // gemessene RA-Rate enthält cos(Dec) der Kalibrierung, die der Montierung nicht
+                        if let Some(gr) = st.guide_rate_ra_as_s
+                            && !self.calib_matrix.valid
+                        {
                             self.controller.params.guide_rate_arcsec_s = gr.clamp(1.5, 30.0);
+                        }
+                        if let Some(gr) = st.guide_rate_dec_as_s
+                            && !self.calib_matrix.valid
+                        {
+                            self.controller.params.guide_rate_dec_arcsec_s = gr.clamp(1.5, 30.0);
                         }
                     }
                     // Wenn ein Schwenk/Flip gerade gestartet ist -> Guiding sauber pausieren & alte Tracks/Bans löschen
@@ -90,6 +106,10 @@ impl ArgusApp {
                     self.status_line = msg;
                 }
                 MountEvent::Error(err) => {
+                    if let Some(rc) = self.mount_reconnect.as_mut() {
+                        rc.attempt_failed(Instant::now());
+                        append_session_log("WARN", &err);
+                    }
                     self.last_error = Some(err);
                 }
             }

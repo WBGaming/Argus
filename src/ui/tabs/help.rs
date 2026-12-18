@@ -50,8 +50,8 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("How do I update Argus?", "Wie aktualisiere ich Argus?"),
                 a: (
-                    "Open the Cloud window and click 'Check for updates'. On Windows Argus can download and install a new version itself: every update is signed, and Argus checks the signature, version and SHA-256 before it replaces anything. Only argus.exe is replaced, your settings, models, darks, logs and training data stay. Argus never checks or installs on its own unless you enable the startup check, and it never installs without your click. On Linux use 'sudo apt upgrade argus', on macOS download the new .dmg.",
-                    "Cloud-Fenster öffnen und „Nach Updates suchen“ klicken. Unter Windows kann Argus eine neue Version selbst laden und installieren: Jedes Update ist signiert, und Argus prüft Signatur, Version und SHA-256, bevor etwas ersetzt wird. Ersetzt wird nur argus.exe, Einstellungen, Modelle, Darks, Logs und Trainingsdaten bleiben. Argus sucht nur von selbst, wenn du die Prüfung beim Start einschaltest, und installiert nie ohne deinen Klick. Unter Linux „sudo apt upgrade argus“, unter macOS die neue .dmg laden.",
+                    "Open the Cloud tab and click 'Check for updates'. On Windows Argus can download and install a new version itself: every update is signed, and Argus checks the signature, version and SHA-256 before it replaces anything. Only argus.exe is replaced, your settings, models, darks, logs and training data stay. Argus never checks or installs on its own unless you enable the startup check, and it never installs without your click. On Linux use 'sudo apt upgrade argus', on macOS download the new .dmg.",
+                    "Cloud-Tab öffnen und „Nach Updates suchen“ klicken. Unter Windows kann Argus eine neue Version selbst laden und installieren: Jedes Update ist signiert, und Argus prüft Signatur, Version und SHA-256, bevor etwas ersetzt wird. Ersetzt wird nur argus.exe, Einstellungen, Modelle, Darks, Logs und Trainingsdaten bleiben. Argus sucht nur von selbst, wenn du die Prüfung beim Start einschaltest, und installiert nie ohne deinen Klick. Unter Linux „sudo apt upgrade argus“, unter macOS die neue .dmg laden.",
                 ),
             },
         ],
@@ -62,8 +62,8 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Which model should I use?", "Welches Modell soll ich verwenden?"),
                 a: (
-                    "Pro: the best choice for most PCs (about 21 ms for 20 stars).\nFlash: faster, for high guide rates or weaker CPUs (about 12 ms).\nFlash Lite: for mini PCs, Intel N100 and Raspberry Pi (about 8 ms).\nUltra: maximum precision for fast desktop CPUs (about 56 ms).\nThe CPU Benchmark tab shows how fast each model runs on your machine.",
-                    "Pro: die beste Wahl für die meisten PCs (etwa 21 ms für 20 Sterne).\nFlash: schneller, für hohe Guide-Raten oder schwächere CPUs (etwa 12 ms).\nFlash Lite: für Mini-PCs, Intel N100 und Raspberry Pi (etwa 8 ms).\nUltra: maximale Präzision für schnelle Desktop-CPUs (etwa 56 ms).\nDer Tab CPU-Benchmark zeigt, wie schnell jedes Modell auf deinem Rechner läuft.",
+                    "Pro: the best choice for most PCs (about 21 ms for 20 stars).\nFlash: faster, for high guide rates or weaker CPUs (about 12 ms).\nFlash Lite: for mini PCs, Intel N100 and Raspberry Pi (about 8 ms).\nUltra: maximum precision for fast desktop CPUs (about 56 ms).\nThe Performance tab shows how fast each model runs on your machine and where the time per frame goes.",
+                    "Pro: die beste Wahl für die meisten PCs (etwa 21 ms für 20 Sterne).\nFlash: schneller, für hohe Guide-Raten oder schwächere CPUs (etwa 12 ms).\nFlash Lite: für Mini-PCs, Intel N100 und Raspberry Pi (etwa 8 ms).\nUltra: maximale Präzision für schnelle Desktop-CPUs (etwa 56 ms).\nDer Tab Performance zeigt, wie schnell jedes Modell auf deinem Rechner läuft und wohin die Zeit pro Bild geht.",
                 ),
             },
             Faq {
@@ -76,15 +76,15 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Does Argus go online by itself?", "Geht Argus von selbst online?"),
                 a: (
-                    "No. Argus only contacts models.argusguiding.com after you click 'Check now' or a download button in the Cloud window. If you want, you can enable an automatic check at startup there; it is off by default. Hardware discovery only searches your own computer and local network.",
-                    "Nein. Argus kontaktiert models.argusguiding.com erst, wenn du im Cloud-Fenster auf „Jetzt prüfen“ oder einen Download-Button klickst. Wenn du möchtest, kannst du dort eine automatische Prüfung beim Start einschalten; sie ist standardmäßig aus. Die Hardware-Suche durchsucht nur deinen eigenen Rechner und dein lokales Netzwerk.",
+                    "No. Argus only contacts models.argusguiding.com after you click 'Check now' or a download button in the Cloud tab. If you want, you can enable an automatic check at startup there; it is off by default. Hardware discovery only searches your own computer and local network.",
+                    "Nein. Argus kontaktiert models.argusguiding.com erst, wenn du im Cloud-Tab auf „Jetzt prüfen“ oder einen Download-Button klickst. Wenn du möchtest, kannst du dort eine automatische Prüfung beim Start einschalten; sie ist standardmäßig aus. Die Hardware-Suche durchsucht nur deinen eigenen Rechner und dein lokales Netzwerk.",
                 ),
             },
             Faq {
                 q: ("Is any of my data uploaded?", "Werden Daten von mir hochgeladen?"),
                 a: (
-                    "Only if you opt in. Both ways of sharing data are off by default and nothing is sent until you click upload.\nAnonymous samples (Cloud window): small 32x32 pixel crops around guide stars plus seeing and signal values, without sky coordinates.\nTraining data mode (for clear nights): every star crop with full annotation, including the sky position of the mount (RA/Dec, hour angle, pier side), exposure, optics and sensor values. The exact list is shown in the training data window before you start.\nNever included: your location, serial numbers, user or computer names, file paths.",
-                    "Nur wenn du zustimmst. Beide Wege, Daten zu teilen, sind standardmäßig aus, und gesendet wird erst, wenn du auf Hochladen klickst.\nAnonyme Proben (Cloud-Fenster): kleine 32x32-Pixel-Ausschnitte um Leitsterne sowie Seeing- und Signalwerte, ohne Himmelskoordinaten.\nTrainingsdaten-Modus (für klare Nächte): jeder Stern-Ausschnitt mit vollständiger Annotation, einschließlich der Himmelsposition der Montierung (RA/Dec, Stundenwinkel, Pier-Seite), Belichtung, Optik und Sensorwerten. Die genaue Liste steht vor dem Start im Fenster für Trainingsdaten.\nNie enthalten: dein Standort, Seriennummern, Benutzer- oder Rechnernamen, Dateipfade.",
+                    "Only if you opt in. Both ways of sharing data are off by default and nothing is sent until you click upload.\nAnonymous samples (Cloud tab): small 32x32 pixel crops around guide stars plus seeing and signal values, without sky coordinates.\nTraining data mode (for clear nights): every star crop with full annotation, including the sky position of the mount (RA/Dec, hour angle, pier side), exposure, optics and sensor values. The exact list is shown in the training data window before you start.\nNever included: your location, serial numbers, user or computer names, file paths.",
+                    "Nur wenn du zustimmst. Beide Wege, Daten zu teilen, sind standardmäßig aus, und gesendet wird erst, wenn du auf Hochladen klickst.\nAnonyme Proben (Cloud-Tab): kleine 32x32-Pixel-Ausschnitte um Leitsterne sowie Seeing- und Signalwerte, ohne Himmelskoordinaten.\nTrainingsdaten-Modus (für klare Nächte): jeder Stern-Ausschnitt mit vollständiger Annotation, einschließlich der Himmelsposition der Montierung (RA/Dec, Stundenwinkel, Pier-Seite), Belichtung, Optik und Sensorwerten. Die genaue Liste steht vor dem Start im Fenster für Trainingsdaten.\nNie enthalten: dein Standort, Seriennummern, Benutzer- oder Rechnernamen, Dateipfade.",
                 ),
             },
             Faq {
@@ -109,8 +109,8 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Which cameras are supported?", "Welche Kameras werden unterstützt?"),
                 a: (
-                    "Natively via the vendor SDK: ZWO ASI, QHY, Player One, ToupTek-based cameras (Omegon, Altair, Ogma) and SVBONY. Any other camera works via ASCOM (Windows), ASCOM Alpaca or INDI.",
-                    "Direkt über das Hersteller-SDK: ZWO ASI, QHY, Player One, Kameras auf ToupTek-Basis (Omegon, Altair, Ogma) und SVBONY. Jede andere Kamera funktioniert über ASCOM (Windows), ASCOM Alpaca oder INDI.",
+                    "Natively via the vendor SDK: ZWO ASI, QHY, Player One, ToupTek-based cameras (Omegon, Altair, Ogma) and SVBONY, plus Starlight Xpress directly over USB and Moravian (Windows). Any other camera works via ASCOM (Windows), ASCOM Alpaca or INDI.",
+                    "Direkt über das Hersteller-SDK: ZWO ASI, QHY, Player One, Kameras auf ToupTek-Basis (Omegon, Altair, Ogma) und SVBONY, dazu Starlight Xpress direkt über USB und Moravian (Windows). Jede andere Kamera funktioniert über ASCOM (Windows), ASCOM Alpaca oder INDI.",
                 ),
             },
             Faq {
@@ -158,6 +158,37 @@ const FAQ: &[FaqSection] = &[
                 a: (
                     "No. Argus reads the pier side from the mount and flips the calibration automatically.",
                     "Nein. Argus liest die Pier-Seite von der Montierung und spiegelt die Kalibrierung automatisch.",
+                ),
+            },
+            Faq {
+                q: ("Does Argus keep the calibration between sessions?", "Behält Argus die Kalibrierung zwischen Sitzungen?"),
+                a: (
+                    "Argus saves every calibration to calibration.toml in its data directory and compares the next one with it. Below the Wizard you can enable 'Restore the last calibration at startup'; Argus then uses it as long as focal length, pixel size and binning are unchanged. After each calibration Argus checks the result like PHD2 does: too little star motion, axes not perpendicular, RA and DEC rates that do not fit the declination, and large changes against the last calibration. Findings appear in the sidebar.",
+                    "Argus speichert jede Kalibrierung in calibration.toml im Datenverzeichnis und vergleicht die nächste damit. Unter dem Assistenten lässt sich „Letzte Kalibrierung beim Start wiederherstellen“ einschalten; Argus nutzt sie dann, solange Brennweite, Pixelgröße und Binning gleich sind. Nach jeder Kalibrierung prüft Argus das Ergebnis wie PHD2: zu wenig Sternbewegung, nicht rechtwinklige Achsen, RA- und DEC-Raten, die nicht zur Deklination passen, und große Änderungen gegenüber der letzten Kalibrierung. Befunde erscheinen in der Seitenleiste.",
+                ),
+            },
+            Faq {
+                q: ("What does the Guiding Assistant do?", "Was macht der Guiding Assistant?"),
+                a: (
+                    "It sits below the Wizard and works like the one in PHD2. While guiding, it pauses the guide pulses for one to a few minutes and measures how the star moves on its own: seeing per frame, DEC drift with the polar alignment error, RA periodic error and the averaging time at which the scatter is smallest. It then recommends a min-move and a DEC direction mode and applies them on request.",
+                    "Er liegt unter dem Assistenten und arbeitet wie der in PHD2. Während des Guidings pausiert er die Guide-Pulse für eine bis einige Minuten und misst, wie sich der Stern von selbst bewegt: Seeing pro Bild, DEC-Drift mit dem Polfehler, den periodischen Fehler in RA und die Mittelungszeit, bei der die Streuung am kleinsten ist. Danach empfiehlt er Min-Move und DEC-Richtungsmodus und übernimmt sie auf Wunsch.",
+                ),
+            },
+            Faq {
+                q: (
+                    "Does Argus remember my mount's periodic error and backlash?",
+                    "Merkt sich Argus den periodischen Fehler und das Spiel meiner Montierung?",
+                ),
+                a: (
+                    "Yes, with the option \"Automatic profile per mount\" in the AI Engine tab (off by default). Argus then stores the learned PE curve and the DEC backlash per mount and loads them when the mount connects. Because most mounts lose their worm position when switched off, Argus does not store the phase: at guiding start it only searches where in the period the worm currently is, which usually takes 15 to 45 seconds. The mount is recognised by driver type and device name, since ASCOM, Alpaca and INDI report no serial number.",
+                    "Ja, mit der Option \"Automatisches Profil je Montierung\" im AI-Engine-Tab (Standard aus). Argus speichert dann die gelernte PE-Kurve und das DEC-Spiel pro Montierung und lädt sie beim Verbinden. Weil die meisten Montierungen beim Ausschalten ihre Schneckenposition verlieren, speichert Argus die Phase nicht: Beim Guiding-Start sucht es nur, wo in der Periode die Schnecke gerade steht, meist in 15 bis 45 Sekunden. Erkannt wird die Montierung an Treiberart und Gerätename, weil ASCOM, Alpaca und INDI keine Seriennummer melden.",
+                ),
+            },
+            Faq {
+                q: ("What are the advanced guiding options?", "Was sind die erweiterten Guiding-Optionen?"),
+                a: (
+                    "In the sidebar under 'Advanced guiding'. The defaults are the previous Argus behaviour.\nDEC direction decision: Argus (Kalman with hysteresis), Resist Switch (like PHD2, switches only when several frames agree) or Sequential (statistical test, fewest direction changes).\nBacklash compensation: fixed share of the measured backlash, or Adaptive, which learns the backlash from the star motion after each DEC reversal and lowers it when the kick overshoots.\nReject outlier frames: skips a frame that does not fit the prediction (satellite, gust of wind).\nMax RA and DEC pulse, and a separate DEC guide rate (0 = same as RA). When pulses keep hitting the maximum, Argus warns in the status line.",
+                    "In der Seitenleiste unter „Erweitertes Guiding“. Standard ist das bisherige Argus-Verhalten.\nDEC-Richtungsentscheid: Argus (Kalman mit Hysterese), Resist Switch (wie PHD2, wechselt erst, wenn mehrere Bilder übereinstimmen) oder Sequenziell (statistischer Test, die wenigsten Richtungswechsel).\nSpiel-Kompensation: fester Anteil des gemessenen Spiels oder Lernend, das das Spiel aus der Sternbewegung nach jedem DEC-Wechsel lernt und senkt, wenn der Kick überschießt.\nAusreißer-Bilder verwerfen: überspringt ein Bild, das nicht zur Vorhersage passt (Satellit, Windstoß).\nMax. RA- und DEC-Puls sowie eine eigene DEC-Guide-Rate (0 = wie RA). Liegen Pulse wiederholt am Maximum, warnt Argus in der Statuszeile.",
                 ),
             },
             Faq {
@@ -243,8 +274,8 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Argus uses a lot of CPU.", "Argus braucht viel CPU."),
                 a: (
-                    "Choose a smaller model (Flash or Flash Lite) or fewer stars in the AI & Engine tab. The CPU Benchmark tab shows the time per frame for each model.",
-                    "Wähle im Tab KI & Engine ein kleineres Modell (Flash oder Flash Lite) oder weniger Sterne. Der Tab CPU-Benchmark zeigt die Zeit pro Bild für jedes Modell.",
+                    "Choose a smaller model (Flash or Flash Lite) or fewer stars in the AI & Engine tab. The Performance tab shows the time per frame, split into readout, AI stages, control and display.",
+                    "Wähle im Tab KI & Engine ein kleineres Modell (Flash oder Flash Lite) oder weniger Sterne. Der Tab Performance zeigt die Zeit pro Bild, aufgeteilt in Auslesen, KI-Stufen, Regelung und Anzeige.",
                 ),
             },
             Faq {

@@ -80,9 +80,19 @@ impl IndiSession {
         let addr_str = format!("{}:{}", host.trim(), port);
         let addr = addr_str
             .to_socket_addrs()
-            .with_context(|| format!("INDI-Host '{addr_str}' konnte nicht aufgelöst werden"))?
+            .with_context(|| {
+                crate::ui::i18n::l10n!(
+                    "Could not resolve INDI host '{addr_str}'",
+                    "INDI-Host '{addr_str}' konnte nicht aufgelöst werden"
+                )
+            })?
             .next()
-            .ok_or_else(|| anyhow!("Keine Netzwerkadresse für '{addr_str}'"))?;
+            .ok_or_else(|| {
+                anyhow!(crate::ui::i18n::l10n!(
+                    "No network address for '{addr_str}'",
+                    "Keine Netzwerkadresse für '{addr_str}'"
+                ))
+            })?;
 
         let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
             .with_context(|| {
@@ -123,10 +133,12 @@ impl IndiSession {
     }
 
     fn send_xml(&self, xml: &str) -> Result<()> {
-        let mut w = self
-            .writer
-            .lock()
-            .map_err(|_| anyhow!("INDI Writer-Lock fehlgeschlagen"))?;
+        let mut w = self.writer.lock().map_err(|_| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI writer lock failed",
+                "INDI Writer-Lock fehlgeschlagen"
+            ))
+        })?;
         w.write_all(xml.as_bytes())
             .context("INDI XML-Sendefehler")?;
         w.flush().ok();
@@ -135,7 +147,10 @@ impl IndiSession {
 
     fn request_properties(&self, device: Option<&str>) -> Result<()> {
         let xml = match device {
-            Some(d) => format!("<getProperties version='1.7' device='{}'/>\n", xml_escape(d)),
+            Some(d) => format!(
+                "<getProperties version='1.7' device='{}'/>\n",
+                xml_escape(d)
+            ),
             None => "<getProperties version='1.7'/>\n".to_string(),
         };
         self.send_xml(&xml)
@@ -148,7 +163,10 @@ impl IndiSession {
                 xml_escape(device),
                 xml_escape(p)
             ),
-            None => format!("<enableBLOB device='{}'>{mode}</enableBLOB>\n", xml_escape(device)),
+            None => format!(
+                "<enableBLOB device='{}'>{mode}</enableBLOB>\n",
+                xml_escape(device)
+            ),
         };
         self.send_xml(&xml)
     }
@@ -265,9 +283,12 @@ impl IndiSession {
     ) -> Result<IndiBlobData> {
         let deadline = Instant::now() + timeout;
         let (lock, cv) = &*self.cache;
-        let mut guard = lock
-            .lock()
-            .map_err(|_| anyhow!("INDI Cache-Lock fehlgeschlagen"))?;
+        let mut guard = lock.lock().map_err(|_| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI cache lock failed",
+                "INDI Cache-Lock fehlgeschlagen"
+            ))
+        })?;
         let key = (device.to_string(), prop.to_string());
         while Instant::now() < deadline {
             if let Some(b) = guard.blobs.get(&key) {
@@ -285,22 +306,33 @@ impl IndiSession {
             let rem = deadline.saturating_duration_since(Instant::now());
             let (g, _) = cv
                 .wait_timeout(guard, rem.min(Duration::from_millis(150)))
-                .map_err(|_| anyhow!("INDI Condvar-Fehler"))?;
+                .map_err(|_| {
+                    anyhow!(crate::ui::i18n::l10n!(
+                        "INDI condvar error",
+                        "INDI Condvar-Fehler"
+                    ))
+                })?;
             guard = g;
         }
-        Err(anyhow!(
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "INDI timeout waiting for image BLOB ({device}.{prop})",
             "INDI Timeout beim Warten auf Bild-BLOB ({device}.{prop})"
-        ))
+        )))
     }
 
     fn ensure_connected(&self, device: &str, timeout: Duration) -> Result<()> {
         if !self.wait_for_prop(device, "CONNECTION", Duration::from_secs(3)) {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "INDI device '{device}' was not reported by the server (check the device name).",
                 "INDI-Gerät '{device}' wurde vom Server nicht gemeldet (Gerätename prüfen!)."
-            ));
+            )));
         }
         if self.get_switch(device, "CONNECTION", "CONNECT") != Some(true) {
-            self.send_switch(device, "CONNECTION", &[("CONNECT", true), ("DISCONNECT", false)])?;
+            self.send_switch(
+                device,
+                "CONNECTION",
+                &[("CONNECT", true), ("DISCONNECT", false)],
+            )?;
             let deadline = Instant::now() + timeout;
             while Instant::now() < deadline {
                 if self.get_switch(device, "CONNECTION", "CONNECT") == Some(true) {
@@ -309,9 +341,10 @@ impl IndiSession {
                 thread::sleep(Duration::from_millis(50));
             }
             if self.get_switch(device, "CONNECTION", "CONNECT") != Some(true) {
-                return Err(anyhow!(
+                return Err(anyhow!(crate::ui::i18n::l10n!(
+                    "INDI device '{device}' could not be switched to CONNECT=On.",
                     "INDI-Gerät '{device}' konnte nicht auf CONNECT=On geschaltet werden."
-                ));
+                )));
             }
         }
         Ok(())
@@ -350,7 +383,13 @@ fn indi_reader_loop(
             Ok(0) => {
                 if let Ok(mut g) = cache.0.lock() {
                     g.connected_ok = false;
-                    g.last_error = Some("INDI-Server hat die Verbindung geschlossen".into());
+                    g.last_error = Some(
+                        crate::ui::i18n::t(
+                            "INDI server closed the connection",
+                            "INDI-Server hat die Verbindung geschlossen",
+                        )
+                        .into(),
+                    );
                 }
                 cache.1.notify_all();
                 break;
@@ -489,7 +528,10 @@ fn find_tag_end(slice: &[u8]) -> Option<usize> {
 fn attr_str(e: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> String {
     for a in e.attributes().flatten() {
         if a.key.as_ref() == key {
-            return a.unescape_value().map(|v| v.into_owned()).unwrap_or_default();
+            return a
+                .unescape_value()
+                .map(|v| v.into_owned())
+                .unwrap_or_default();
         }
     }
     String::new()
@@ -689,19 +731,26 @@ fn parse_indi_element(xml_bytes: &[u8], cache: &Arc<(Mutex<IndiCache>, Condvar)>
 // FITS + ZLIB/GZIP DECODER FÜR INDI CCD1 BLOBS
 // ==============================================================================
 
-pub fn decode_indi_blob_to_frame(raw_blob: &[u8], format: &str) -> Result<(usize, usize, Vec<u16>)> {
+pub fn decode_indi_blob_to_frame(
+    raw_blob: &[u8],
+    format: &str,
+) -> Result<(usize, usize, Vec<u16>)> {
     let fmt_l = format.trim().to_ascii_lowercase();
     let fits_bytes: Vec<u8> = if fmt_l.ends_with(".z") || fmt_l.ends_with(".zlib") {
         let mut dec = ZlibDecoder::new(raw_blob);
         let mut out = Vec::new();
-        dec.read_to_end(&mut out)
-            .context("INDI Zlib-BLOB Dekompression fehlgeschlagen")?;
+        dec.read_to_end(&mut out).context(crate::ui::i18n::t(
+            "INDI zlib BLOB decompression failed",
+            "INDI Zlib-BLOB Dekompression fehlgeschlagen",
+        ))?;
         out
     } else if fmt_l.ends_with(".gz") {
         let mut dec = GzDecoder::new(raw_blob);
         let mut out = Vec::new();
-        dec.read_to_end(&mut out)
-            .context("INDI Gzip-BLOB Dekompression fehlgeschlagen")?;
+        dec.read_to_end(&mut out).context(crate::ui::i18n::t(
+            "INDI gzip BLOB decompression failed",
+            "INDI Gzip-BLOB Dekompression fehlgeschlagen",
+        ))?;
         out
     } else {
         raw_blob.to_vec()
@@ -790,28 +839,37 @@ pub fn parse_fits_image(data: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
         }
     }
 
-    let data_start = header_end_block
-        .ok_or_else(|| anyhow!("FITS-Header enthält kein END-Keyword"))?;
+    let data_start = header_end_block.ok_or_else(|| {
+        anyhow!(crate::ui::i18n::l10n!(
+            "FITS header has no END keyword",
+            "FITS-Header enthält kein END-Keyword"
+        ))
+    })?;
     if naxis < 2 || naxis1 == 0 || naxis2 == 0 {
-        return Err(anyhow!(
+        return Err(anyhow!(crate::ui::i18n::l10n!(
+            "Invalid FITS image dimensions: NAXIS={naxis}, {naxis1}x{naxis2}",
             "Ungültige FITS-Bilddimensionen: NAXIS={naxis}, {naxis1}x{naxis2}"
-        ));
+        )));
     }
     let planes = if naxis >= 3 { naxis3 } else { 1 };
     let bpp = (bitpix.unsigned_abs() as usize) / 8;
     if bpp == 0 {
-        return Err(anyhow!("Ungültiges FITS BITPIX={bitpix}"));
+        return Err(anyhow!(crate::ui::i18n::l10n!(
+            "Invalid FITS BITPIX={bitpix}",
+            "Ungültiges FITS BITPIX={bitpix}"
+        )));
     }
 
     let n_px = naxis1 * naxis2;
     let payload = &data[data_start..];
     let needed = n_px * planes * bpp;
     if payload.len() < needed {
-        return Err(anyhow!(
+        return Err(anyhow!(crate::ui::i18n::l10n!(
+            "FITS pixel data incomplete ({} < {} bytes)",
             "FITS-Pixeldaten unvollständig ({} < {} Bytes)",
             payload.len(),
             needed
-        ));
+        )));
     }
 
     let read_phys = |idx: usize| -> f64 {
@@ -870,9 +928,8 @@ pub fn discover_indi_devices(
         let has = |p: &str| props.iter().any(|x| x == p);
         let is_camera = has("CCD_EXPOSURE") || has("CCD1") || has("CCD_INFO");
         let has_st4 = has("TELESCOPE_TIMED_GUIDE_NS") || has("TELESCOPE_TIMED_GUIDE_WE");
-        let is_mount = has("EQUATORIAL_EOD_COORD")
-            || has("EQUATORIAL_COORD")
-            || (has_st4 && !is_camera);
+        let is_mount =
+            has("EQUATORIAL_EOD_COORD") || has("EQUATORIAL_COORD") || (has_st4 && !is_camera);
 
         if is_camera || is_mount {
             out.push(DiscoveredIndiDevice {
@@ -904,13 +961,7 @@ pub struct IndiCamera {
 }
 
 impl IndiCamera {
-    pub fn new(
-        host: String,
-        port: u16,
-        device: String,
-        binning: u16,
-        gain: Option<i32>,
-    ) -> Self {
+    pub fn new(host: String, port: u16, device: String, binning: u16, gain: Option<i32>) -> Self {
         Self {
             host,
             port,
@@ -985,9 +1036,10 @@ impl IndiCamera {
 impl CameraBackend for IndiCamera {
     fn connect(&mut self) -> Result<CameraInfo> {
         if self.device.is_empty() {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Please enter an INDI camera name first or click 'Scan'.",
                 "Bitte zuerst einen INDI-Kameranamen angeben oder 'Scannen' klicken."
-            ));
+            )));
         }
 
         let sess = IndiSession::connect(&self.host, self.port, 2500)?;
@@ -996,7 +1048,11 @@ impl CameraBackend for IndiCamera {
 
         // Kurz warten bis CCD_INFO & optionale ST-4-Properties publiziert sind
         let _ = sess.wait_for_prop(&self.device, "CCD_INFO", Duration::from_secs(3));
-        let _ = sess.wait_for_prop(&self.device, "TELESCOPE_TIMED_GUIDE_NS", Duration::from_millis(80));
+        let _ = sess.wait_for_prop(
+            &self.device,
+            "TELESCOPE_TIMED_GUIDE_NS",
+            Duration::from_millis(80),
+        );
         let _ = sess.enable_blob(&self.device, Some("CCD1"), "Also");
         let _ = sess.enable_blob(&self.device, None, "Also");
 
@@ -1052,7 +1108,8 @@ impl CameraBackend for IndiCamera {
             sess.get_number(&self.device, prop, elem)
                 .map(|v| v.round() as i32)
         });
-        let sensor_temp_c = sess.get_number(&self.device, "CCD_TEMPERATURE", "CCD_TEMPERATURE_VALUE");
+        let sensor_temp_c =
+            sess.get_number(&self.device, "CCD_TEMPERATURE", "CCD_TEMPERATURE_VALUE");
         // INDI-Kameratreiber melden ein Farbfilter-Mosaik ueber die Text-Eigenschaft CCD_CFA
         let is_color = sess.has_prop(&self.device, "CCD_CFA");
 
@@ -1104,10 +1161,12 @@ impl CameraBackend for IndiCamera {
         if duration_ms == 0 {
             return Ok(());
         }
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Kamera nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI camera not connected",
+                "INDI Kamera nicht verbunden"
+            ))
+        })?;
         send_indi_pulse(sess, &self.device, direction, duration_ms)
     }
 
@@ -1127,19 +1186,25 @@ impl CameraBackend for IndiCamera {
             info.pixel_size_um = base_px * eff_bin as f64;
             return Ok(info.clone());
         }
-        Err(anyhow!("INDI Kamera nicht verbunden"))
+        Err(anyhow!(crate::ui::i18n::l10n!(
+            "INDI camera not connected",
+            "INDI Kamera nicht verbunden"
+        )))
     }
 
     fn set_gain(&mut self, gain: i32) -> Result<Option<i32>> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Kamera nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI camera not connected",
+                "INDI Kamera nicht verbunden"
+            ))
+        })?;
         let Some((ref prop, ref elem)) = self.gain_prop else {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "INDI camera '{}' has no gain property.",
                 "INDI-Kamera '{}' bietet keine Gain-Property an.",
                 self.device
-            ));
+            )));
         };
         let clamped = if let Some(ref info) = self.info {
             match (info.gain_min, info.gain_max) {
@@ -1157,10 +1222,11 @@ impl CameraBackend for IndiCamera {
     }
 
     fn read_temperature(&mut self) -> Option<f64> {
-        let t = self
-            .session
-            .as_ref()?
-            .get_number(&self.device, "CCD_TEMPERATURE", "CCD_TEMPERATURE_VALUE");
+        let t = self.session.as_ref()?.get_number(
+            &self.device,
+            "CCD_TEMPERATURE",
+            "CCD_TEMPERATURE_VALUE",
+        );
         if let Some(info) = self.info.as_mut() {
             info.sensor_temp_c = t;
         }
@@ -1168,10 +1234,12 @@ impl CameraBackend for IndiCamera {
     }
 
     fn capture_frame(&mut self, frame_id: u64, exposure_s: f64) -> Result<CameraFrame> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Kamera nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI camera not connected",
+                "INDI Kamera nicht verbunden"
+            ))
+        })?;
 
         let prev_seq = sess.current_blob_seq();
         let t_start = Instant::now();
@@ -1206,7 +1274,12 @@ impl CameraBackend for IndiCamera {
     }
 }
 
-fn send_indi_pulse(sess: &IndiSession, device: &str, direction: u8, duration_ms: u32) -> Result<()> {
+fn send_indi_pulse(
+    sess: &IndiSession,
+    device: &str,
+    direction: u8,
+    duration_ms: u32,
+) -> Result<()> {
     let ms = duration_ms as f64;
     match direction {
         0 => sess.send_numbers(
@@ -1229,7 +1302,10 @@ fn send_indi_pulse(sess: &IndiSession, device: &str, direction: u8, duration_ms:
             "TELESCOPE_TIMED_GUIDE_WE",
             &[("TIMED_GUIDE_E", 0.0), ("TIMED_GUIDE_W", ms)],
         ),
-        _ => Err(anyhow!("Ungültige PulseGuide-Richtung: {direction}")),
+        _ => Err(anyhow!(crate::ui::i18n::l10n!(
+            "Invalid pulse guide direction: {direction}",
+            "Ungültige PulseGuide-Richtung: {direction}"
+        ))),
     }
 }
 
@@ -1271,16 +1347,21 @@ fn approx_local_sidereal_time_hours(lon_deg: f64) -> f64 {
 impl MountBackend for IndiMount {
     fn connect(&mut self) -> Result<MountState> {
         if self.device.is_empty() {
-            return Err(anyhow!(
+            return Err(anyhow!(crate::ui::i18n::l10n!(
+                "Please enter an INDI mount name first or click 'Scan'.",
                 "Bitte zuerst einen INDI-Montierungsnamen angeben oder 'Scannen' klicken."
-            ));
+            )));
         }
 
         let sess = IndiSession::connect(&self.host, self.port, 2500)?;
         sess.request_properties(Some(&self.device))?;
         sess.ensure_connected(&self.device, Duration::from_secs(5))?;
         let _ = sess.wait_for_prop(&self.device, "EQUATORIAL_EOD_COORD", Duration::from_secs(2));
-        let _ = sess.wait_for_prop(&self.device, "TELESCOPE_PIER_SIDE", Duration::from_millis(250));
+        let _ = sess.wait_for_prop(
+            &self.device,
+            "TELESCOPE_PIER_SIDE",
+            Duration::from_millis(250),
+        );
         let _ = sess.wait_for_prop(&self.device, "GUIDE_RATE", Duration::from_millis(150));
 
         let can_pg = sess.has_prop(&self.device, "TELESCOPE_TIMED_GUIDE_NS")
@@ -1315,10 +1396,12 @@ impl MountBackend for IndiMount {
     }
 
     fn poll_state(&mut self, state: &mut MountState) -> Result<()> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Montierung nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI mount not connected",
+                "INDI Montierung nicht verbunden"
+            ))
+        })?;
 
         if let Some(eq) = sess
             .get_number_prop(&self.device, "EQUATORIAL_EOD_COORD")
@@ -1335,8 +1418,7 @@ impl MountBackend for IndiMount {
 
         if let Some(east) = sess.get_switch(&self.device, "TELESCOPE_PIER_SIDE", "PIER_EAST") {
             state.side_of_pier = if east { 0 } else { 1 };
-        } else if let Some(west) =
-            sess.get_switch(&self.device, "TELESCOPE_PIER_SIDE", "PIER_WEST")
+        } else if let Some(west) = sess.get_switch(&self.device, "TELESCOPE_PIER_SIDE", "PIER_WEST")
         {
             state.side_of_pier = if west { 1 } else { 0 };
         }
@@ -1391,10 +1473,12 @@ impl MountBackend for IndiMount {
         dec_dir: Option<u8>,
         dec_ms: u32,
     ) -> Result<()> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Montierung nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI mount not connected",
+                "INDI Montierung nicht verbunden"
+            ))
+        })?;
         if let Some(d) = ra_dir {
             if ra_ms > 0 {
                 send_indi_pulse(sess, &self.device, d, ra_ms)?;
@@ -1409,10 +1493,12 @@ impl MountBackend for IndiMount {
     }
 
     fn slew_to(&mut self, ra_hours: f64, dec_deg: f64) -> Result<()> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Montierung nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI mount not connected",
+                "INDI Montierung nicht verbunden"
+            ))
+        })?;
         if sess.has_prop(&self.device, "ON_COORD_SET") {
             let _ = sess.send_switch(&self.device, "ON_COORD_SET", &[("TRACK", true)]);
         }
@@ -1429,7 +1515,8 @@ impl MountBackend for IndiMount {
     fn slew_to_calibration_spot(&mut self, state: &MountState) -> Result<String> {
         let target_ra = (state.sidereal_time_h + 0.25).rem_euclid(24.0);
         self.slew_to(target_ra, 0.0)?;
-        Ok(format!(
+        Ok(crate::ui::i18n::l10n!(
+            "INDI: slewing to calibration position (RA {target_ra:.2}h, Dec 0.0°)...",
             "INDI: Fahre zur Kalibrier-Position (RA {target_ra:.2}h, Dec 0.0°)..."
         ))
     }
@@ -1441,10 +1528,12 @@ impl MountBackend for IndiMount {
     }
 
     fn set_tracking(&mut self, on: bool) -> Result<()> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Montierung nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI mount not connected",
+                "INDI Montierung nicht verbunden"
+            ))
+        })?;
         sess.send_switch(
             &self.device,
             "TELESCOPE_TRACK_STATE",
@@ -1453,10 +1542,12 @@ impl MountBackend for IndiMount {
     }
 
     fn abort_slew(&mut self) -> Result<()> {
-        let sess = self
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("INDI Montierung nicht verbunden"))?;
+        let sess = self.session.as_ref().ok_or_else(|| {
+            anyhow!(crate::ui::i18n::l10n!(
+                "INDI mount not connected",
+                "INDI Montierung nicht verbunden"
+            ))
+        })?;
         sess.send_switch(&self.device, "TELESCOPE_ABORT_MOTION", &[("ABORT", true)])
     }
 }

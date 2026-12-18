@@ -25,24 +25,6 @@ impl ArgusApp {
                 .text(t("Pixel size (µm)", "Pixelgröße (µm)")),
         );
         ui.label(format!("{}: {:.3} \"/px", t("Plate Scale", "Abbildungsmaßstab"), self.plate_scale()));
-        ui.horizontal(|ui| {
-            ui.label(t("Telescope type:", "Teleskop-Typ:"));
-            ui.selectable_value(
-                &mut self.cfg.optics.telescope_type,
-                "refractor".into(),
-                t("Refractor / Guide Scope", "Refraktor / Leitfernrohr"),
-            );
-            ui.selectable_value(
-                &mut self.cfg.optics.telescope_type,
-                "newton".into(),
-                "Newton / RC",
-            );
-            ui.selectable_value(
-                &mut self.cfg.optics.telescope_type,
-                "oag".into(),
-                "OAG (Off-Axis)",
-            );
-        });
         self.show_optics_detail_controls(ui);
         ui.horizontal(|ui| {
             ui.label("Filter:");

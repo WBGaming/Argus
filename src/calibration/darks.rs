@@ -654,7 +654,8 @@ impl SensorDarkCalibrator {
         Ok(())
     }
 
-    /// Startet einen Einzel-Dark-Scan auf der aktuellen Belichtungszeit.
+    /// Startet einen Einzel-Dark-Scan auf der aktuellen Belichtungszeit (nur für Unit-Tests).
+    #[cfg(test)]
     pub fn start_scan(&mut self, target_frames: usize) {
         self.start_library_scan(vec![1.0], &[], target_frames, self.method);
         self.skip_frames = 0; // kein Belichtungswechsel bei Einzel-Scan
@@ -714,24 +715,6 @@ impl SensorDarkCalibrator {
         self.schedule.clear();
         self.schedule_idx = 0;
         self.reset_step_buffers();
-    }
-
-    pub fn clear_profile(&mut self, dir: impl AsRef<Path>) {
-        if let Some(ref p) = self.profile {
-            let _ = fs::remove_file(MasterDarkProfile::file_path(
-                dir.as_ref(),
-                p.width,
-                p.height,
-                p.exposure_ms,
-                p.gain,
-            ));
-            // Altes Einzel-Dark-Format (V1)
-            let _ = fs::remove_file(dir.as_ref().join(format!("dark_{}x{}.bin", p.width, p.height)));
-            self.profile = None;
-            self.refresh_library_list(dir);
-        } else {
-            self.profile = None;
-        }
     }
 
     /// Löscht einen Library-Eintrag. War er das aktive Dark (oder dessen Quelle), wird das Profil
@@ -825,7 +808,8 @@ impl SensorDarkCalibrator {
         }
     }
 
-    /// Abwärtskompatible Methode für Einzel-Scans ohne Disk-Save (z. B. Unit-Tests).
+    /// Einzel-Scan ohne Disk-Save, nur für Unit-Tests.
+    #[cfg(test)]
     pub fn feed_frame(&mut self, frame: &CameraFrame) -> bool {
         if !self.scanning {
             return false;
@@ -984,7 +968,9 @@ impl SensorDarkCalibrator {
             let max_v = frame.max_adu.min(u16::MAX as u32) as f32;
             for (px, &off) in frame.pixels.iter_mut().zip(prof.master_offset.iter()) {
                 let v = (*px as f32 - off).clamp(0.0, max_v);
-                *px = v.round() as u16;
+                // v >= 0: +0.5 und abschneiden rundet wie round(), lässt sich aber vektorisieren
+                // (round() ist ein Funktionsaufruf pro Pixel und kostete ein Vielfaches)
+                *px = (v + 0.5) as u16;
             }
         }
 

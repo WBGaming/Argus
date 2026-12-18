@@ -24,29 +24,21 @@ impl ArgusApp {
                         });
                     }
                 }
-                NinaCmd::StartGuide {
-                    settle,
-                    recalibrate: _,
-                } => {
+                NinaCmd::StartGuide { settle, recalibrate } => {
                     self.paused = false;
+                    // PHD2-Semantik: recalibrate erzwingt eine neue Kalibrierung. Ohne gültige
+                    // Kalibrierung misst QuickCal die Achsen beim Guiden (kein Dialog, unbeaufsichtigt).
+                    if recalibrate && !self.orchestrator.active {
+                        self.calib_matrix.valid = false;
+                    }
                     if self.looping
                         && !self.mount_state.slewing
                         && !self.orchestrator.active
                         && !self.detected_stars.is_empty()
                     {
-                        if let Some((seq_len, patch_size)) = self
-                            .model_mgr
-                            .active_manifest()
-                            .map(|m| (m.seq_len, m.patch_size))
-                        {
-                            self.graph_panel.clear();
-                            self.reset_temporal_state();
-                            self.orchestrator
-                                .lock_stars(&self.detected_stars, seq_len, patch_size);
-                        }
+                        self.start_guiding_session();
                     }
                     if self.orchestrator.active {
-                        self.begin_phd2_log_session();
                         self.nina_bridge.broadcast_start_guiding();
                         let sp = settle.unwrap_or_default();
                         self.nina_bridge.broadcast_settle_begin();
@@ -120,7 +112,9 @@ impl ArgusApp {
                         self.orchestrator.apply_dither(dx, dy);
                         self.phd2_logger
                             .log_info(&format!("Dither by {dx:.3}, {dy:.3}"));
-                        self.controller.reset();
+                        // Nur die Lage springt: Drift, DEC-Getriebezustand und Rauschmaß bleiben.
+                        // Die TCN-Historie enthielte den Sprung, deshalb dort neu beginnen.
+                        self.controller.on_dither();
                         self.corrector.reset();
                         self.ppec.reset_tracking_state();
                         self.last_applied_ra_arcsec = 0.0;
@@ -183,37 +177,48 @@ impl ArgusApp {
                     )
                     .into();
                 }
-                NinaCmd::SetLockPosition { x, y, exact: _ } => {
-                    if let Some(slot) = self.orchestrator.slots.first() {
-                        let dx = x as f32 - slot.anchor_x;
-                        let dy = y as f32 - slot.anchor_y;
+                NinaCmd::SetLockPosition { x, y, exact } => {
+                    // Bezug ist der Stern, der (x, y) am nächsten liegt. exact = false (PHD2):
+                    // auf diesen Stern dort locken, wo er gerade steht.
+                    let nearest = self
+                        .orchestrator
+                        .slots
+                        .iter()
+                        .filter(|s| !s.banned)
+                        .min_by(|a, b| {
+                            let da = (a.pred_x as f64 - x).hypot(a.pred_y as f64 - y);
+                            let db = (b.pred_x as f64 - x).hypot(b.pred_y as f64 - y);
+                            da.total_cmp(&db)
+                        });
+                    if let Some(slot) = nearest {
+                        let (tx, ty) = if exact {
+                            (x as f32, y as f32)
+                        } else {
+                            (slot.pred_x, slot.pred_y)
+                        };
+                        let (dx, dy) = (tx - slot.anchor_x, ty - slot.anchor_y);
                         self.orchestrator.apply_dither(dx, dy);
                     }
                 }
                 NinaCmd::SetLockShiftEnabled(en) => {
-                    if !en {
-                        self.comet_tracker = None;
-                    }
+                    self.api_lock_shift.enabled = en;
                 }
                 NinaCmd::SetLockShiftParams {
                     rate_x,
                     rate_y,
                     units,
-                    axes: _,
+                    axes,
                 } => {
-                    // Konvertiert arcsec/hr oder pixels/hr direkt in px/s für Argus Comet Tracking
-                    let ps = self.plate_scale().max(0.05);
-                    let (vx_px_s, vy_px_s) = if units.to_ascii_lowercase().contains("pixel") {
-                        (rate_x / 3600.0, rate_y / 3600.0)
-                    } else {
-                        ((rate_x / ps) / 3600.0, (rate_y / ps) / 3600.0)
-                    };
-                    if let Some(ref mut ct) = self.comet_tracker {
-                        ct.vx_px_s = vx_px_s;
-                        ct.vy_px_s = vy_px_s;
-                    }
+                    let pixels = units.to_ascii_lowercase().contains("pixel");
+                    let sensor_axes = axes.to_ascii_lowercase().replace(' ', "") == "x/y";
+                    self.api_lock_shift.rate_x = rate_x;
+                    self.api_lock_shift.rate_y = rate_y;
+                    self.api_lock_shift.pixels = pixels;
+                    self.api_lock_shift.sensor_axes = sensor_axes;
                     self.status_line = format!(
-                        "PHD2 API Lock-Shift: ({vx_px_s:+.4}, {vy_px_s:+.4}) px/s"
+                        "PHD2 API Lock-Shift: ({rate_x:+.2}, {rate_y:+.2}) {} {}",
+                        if pixels { "px/h" } else { "\"/h" },
+                        if sensor_axes { "X/Y" } else { "RA/Dec" }
                     );
                 }
                 NinaCmd::SetDecGuideMode(mode) => {

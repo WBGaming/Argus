@@ -15,13 +15,6 @@ pub enum UiLanguage {
 }
 
 impl UiLanguage {
-    pub fn code(self) -> &'static str {
-        match self {
-            UiLanguage::En => "EN",
-            UiLanguage::De => "DE",
-        }
-    }
-
     pub fn display_name(self) -> &'static str {
         match self {
             UiLanguage::En => "English",
@@ -48,15 +41,6 @@ pub fn set_language(lang: UiLanguage) {
 }
 
 #[inline]
-pub fn current_language() -> UiLanguage {
-    if CURRENT_LANG.load(Ordering::Relaxed) == 1 {
-        UiLanguage::De
-    } else {
-        UiLanguage::En
-    }
-}
-
-#[inline]
 pub fn is_de() -> bool {
     CURRENT_LANG.load(Ordering::Relaxed) == 1
 }
@@ -64,12 +48,21 @@ pub fn is_de() -> bool {
 /// Wählt ohne Allokation den passenden Text für die aktive UI-Sprache (EN zuerst, DE zweiter Parameter).
 #[inline]
 pub fn t<'a>(en: &'a str, de: &'a str) -> &'a str {
-    if is_de() {
-        de
-    } else {
-        en
-    }
+    if is_de() { de } else { en }
 }
+
+/// Formatierter Text in der aktiven UI-Sprache: `l10n!("EN {x}", "DE {x}", args...)`.
+/// Beide Texte bekommen dieselben Argumente, daher müssen die Platzhalter übereinstimmen.
+macro_rules! l10n {
+    ($en:literal, $de:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::ui::i18n::is_de() {
+            format!($de $(, $arg)*)
+        } else {
+            format!($en $(, $arg)*)
+        }
+    };
+}
+pub(crate) use l10n;
 
 /// Ordnet einen Locale-Bezeichner (`de_DE.UTF-8`, `de-AT`, `en_US`, ...) einer UI-Sprache zu.
 #[cfg(any(not(windows), test))]

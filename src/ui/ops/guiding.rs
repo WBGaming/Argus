@@ -1,17 +1,24 @@
 //! Guiding-Hilfen: Config speichern, Regler-Reset, Auto-Exposure, Sky-Scanner, Pulse-Versand,
 //! Dark-Sync, PHD2-Log-Session, Assistenten-Ergebnisse, Augen-Modus.
 
+use crate::calibration::mount_cal::{CALIBRATION_FILE, StoredCalibration};
+use crate::control::calib_check::{self, CalibSummary};
 use crate::control::focal_check::{FocalAxis, check_focal_length};
 use crate::control::guidelog::GuideLogHeader;
-use crate::hardware::{CameraFrame, MountProtocol};
+use crate::control::quick_cal::CalDir;
 use crate::hardware::alpaca::CameraCmd;
 use crate::hardware::telescope::MountCmd;
-use crate::ui::{ActiveTab, ArgusApp, PulseLogEntry};
+use crate::hardware::{CameraFrame, MountProtocol};
 use crate::ui::eye_icon::EyeMode;
-use crate::ui::helpers::{append_session_log, format_clock_hms, format_pulse_dir, select_auto_exposure_step};
+use crate::ui::helpers::{
+    append_session_log, dec_rate_from_calibration, format_clock_hms, format_pulse_dir,
+    select_auto_exposure_step,
+};
 use crate::ui::i18n::{is_de, t};
 use crate::ui::star_tracking::{CometPhase, SkyObjectTrack, fit_linear_velocity_2d};
+use crate::ui::tabs::calibration::cal_issue_text;
 use crate::ui::wizard::WizardPhase;
+use crate::ui::{ActiveTab, ArgusApp, PulseLogEntry};
 use crate::vision::detector::{DetectedStar, detect_stars};
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -31,6 +38,19 @@ impl ArgusApp {
         self.cfg.guiding.cloud_coasting_enabled = self.cloud_coasting_enabled;
         self.cfg.guiding.show_psf_preview = self.viewport.show_psf_preview;
         self.cfg.guiding.debug_ai_overlay = self.viewport.debug_ai_overlay;
+        let p = &self.controller.params;
+        let g = &mut self.cfg.guiding;
+        g.min_move_arcsec = p.min_move_arcsec;
+        g.aggression_ra = p.aggression_ra;
+        g.aggression_dec = p.aggression_dec;
+        g.drift_feedforward = p.drift_feedforward;
+        g.max_ra_ms = p.max_ra_ms;
+        g.max_dec_ms = p.max_dec_ms;
+        g.use_kalman = self.use_kalman_pref;
+        g.temporal_mode = self.temporal_mode;
+        g.dec_algorithm = p.dec_algorithm;
+        g.backlash_mode = p.backlash_mode;
+        g.innovation_gate = p.innovation_gate;
         if let Err(e) = self.cfg.save("config.toml") {
             self.last_error = Some(format!(
                 "config.toml {}: {e}",
@@ -52,6 +72,38 @@ impl ArgusApp {
         self.sky_tracks.clear();
         self.diag_dumped_for_current_loss = false;
         self.calib_health.reset();
+        self.quick_cal = None;
+    }
+
+    /// Sperrt die Sterne und startet eine Guiding-Session (Start-Knopf bzw. Dialog).
+    pub(in crate::ui) fn start_guiding_session(&mut self) {
+        let Some((seq_len, patch_size)) = self
+            .model_mgr
+            .active_manifest()
+            .map(|m| (m.seq_len, m.patch_size))
+        else {
+            return;
+        };
+        self.graph_panel.clear();
+        self.reset_temporal_state();
+        self.assistant = None;
+        let mut combined = self.manual_preferred_stars.clone();
+        for s in &self.detected_stars {
+            if !combined.iter().any(|m| (m.x - s.x).hypot(m.y - s.y) < 12.0) {
+                combined.push(s.clone());
+            }
+        }
+        self.orchestrator.lock_stars(&combined, seq_len, patch_size);
+        if self.orchestrator.active {
+            self.begin_phd2_log_session();
+            // PE-Kurve aus einem Profil bekannt, Phase nicht: nur die Phase suchen (ohne Feedforward,
+            // bis sie eingerastet ist), statt die Perioden neu zu lernen
+            let t_s = self.master_clock.elapsed().as_secs_f64();
+            if self.ppec_enabled && self.ppec.begin_relock_if_phase_unknown(t_s) {
+                self.status_line = self.ppec.relock_status().status_text;
+                append_session_log("PPEC", "Phase re-lock started from loaded mount profile");
+            }
+        }
     }
 
     /// Fast-Track Auto-Exposure mit Hysterese & automatischem Dark-Library-Snap.
@@ -76,7 +128,8 @@ impl ArgusApp {
         }
         self.auto_exp_snr_hist.push_back((stars.len(), top_med_snr));
 
-        if self.auto_exp_snr_hist.len() < 4 || self.last_auto_exp_adjust.elapsed().as_secs_f64() < 5.0
+        if self.auto_exp_snr_hist.len() < 4
+            || self.last_auto_exp_adjust.elapsed().as_secs_f64() < 5.0
         {
             return;
         }
@@ -109,11 +162,21 @@ impl ArgusApp {
                 active: true,
                 exposure_s: self.exposure_s,
             });
-            let tag = if snapped_dark { "Dark-Snap" } else { "Standard" };
-            self.status_line = if is_de() {
-                format!("⚡ Auto-Belichtung: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})", prev, next_s, med_stars, med_snr)
+            let tag = if snapped_dark {
+                "Dark-Snap"
             } else {
-                format!("⚡ Auto-Exposure: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})", prev, next_s, med_stars, med_snr)
+                "Standard"
+            };
+            self.status_line = if is_de() {
+                format!(
+                    "⚡ Auto-Belichtung: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})",
+                    prev, next_s, med_stars, med_snr
+                )
+            } else {
+                format!(
+                    "⚡ Auto-Exposure: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})",
+                    prev, next_s, med_stars, med_snr
+                )
             };
         }
     }
@@ -168,9 +231,11 @@ impl ArgusApp {
 
         for obj in &all_objs {
             // Aktive stationäre Schwarm-Sterne nicht als neuen Drifter tracken
-            let on_stationary_slot = self.orchestrator.slots.iter().any(|s| {
-                !s.banned && (s.pred_x - obj.x).hypot(s.pred_y - obj.y) < 10.0
-            });
+            let on_stationary_slot = self
+                .orchestrator
+                .slots
+                .iter()
+                .any(|s| !s.banned && (s.pred_x - obj.x).hypot(s.pred_y - obj.y) < 10.0);
             if on_stationary_slot {
                 continue;
             }
@@ -182,7 +247,10 @@ impl ArgusApp {
                 if matched_tracks[ti] {
                     continue;
                 }
-                let dt = now.duration_since(tr.last_seen).as_secs_f64().clamp(0.0, 3.0);
+                let dt = now
+                    .duration_since(tr.last_seen)
+                    .as_secs_f64()
+                    .clamp(0.0, 3.0);
                 let pred_x = tr.x + (tr.vx_px_s * dt) as f32;
                 let pred_y = tr.y + (tr.vy_px_s * dt) as f32;
                 let d = (pred_x - obj.x).hypot(pred_y - obj.y);
@@ -230,8 +298,9 @@ impl ArgusApp {
                 tr.missed_frames = tr.missed_frames.saturating_add(1);
             }
         }
-        self.sky_tracks
-            .retain(|tr| tr.missed_frames < 2 && now.duration_since(tr.last_seen).as_secs_f64() < 2.5);
+        self.sky_tracks.retain(|tr| {
+            tr.missed_frames < 2 && now.duration_since(tr.last_seen).as_secs_f64() < 2.5
+        });
 
         // Lineare Geschwindigkeiten aller aktiven Tracks berechnen
         let mut raw_fits: Vec<Option<(f64, f64, f64, f64)>> = vec![None; self.sky_tracks.len()];
@@ -391,8 +460,13 @@ impl ArgusApp {
         } else {
             "Mount".into()
         };
+        let profile_name = if self.profile_name.trim().is_empty() {
+            mnt_name.clone()
+        } else {
+            self.profile_name.trim().to_string()
+        };
         let hdr = GuideLogHeader {
-            profile_name: self.profile_name.clone(),
+            profile_name,
             camera_name: cam_name,
             mount_name: mnt_name,
             pixel_scale_as_px: self.plate_scale(),
@@ -430,7 +504,23 @@ impl ArgusApp {
         self.controller.params.aggression_ra = rep.rec_aggression_ra;
         self.controller.params.aggression_dec = rep.rec_aggression_dec;
         self.controller.params.guide_rate_arcsec_s = rep.measured_guide_rate_as_s;
+        self.controller.params.guide_rate_dec_arcsec_s = dec_rate_from_calibration(
+            rep.cal_dec_px_per_s * self.plate_scale(),
+            rep.measured_guide_rate_as_s,
+        );
         self.controller.params.dec_backlash_ms = rep.dec_backlash_ms;
+        append_session_log(
+            if rep.dec_clear_ok { "CAL" } else { "WARN" },
+            &format!(
+                "DEC backlash clearing: {} after {:.0} ms North",
+                if rep.dec_clear_ok {
+                    "cleared"
+                } else {
+                    "NOT cleared"
+                },
+                rep.dec_clear_ms
+            ),
+        );
         self.controller.seed_pa_drift(rep.dec_drift_arcsec_min);
         self.calib_matrix = rep.matrix;
         self.calib_matrix.cal_rotator_deg = self.current_rotator_deg();
@@ -452,7 +542,11 @@ impl ArgusApp {
                 rep.camera_angle_deg,
                 rep.dec_backlash_ms,
                 rep.hot_pixels.len(),
-                if rep.fast_pe_valid { format!("{:.1}s", rep.fast_pe_period_s) } else { "aus".into() },
+                if rep.fast_pe_valid {
+                    format!("{:.1}s", rep.fast_pe_period_s)
+                } else {
+                    "aus".into()
+                },
                 rep.slow_pe_period_s
             )
         } else {
@@ -461,11 +555,85 @@ impl ArgusApp {
                 rep.camera_angle_deg,
                 rep.dec_backlash_ms,
                 rep.hot_pixels.len(),
-                if rep.fast_pe_valid { format!("{:.1}s", rep.fast_pe_period_s) } else { "off".into() },
+                if rep.fast_pe_valid {
+                    format!("{:.1}s", rep.fast_pe_period_s)
+                } else {
+                    "off".into()
+                },
                 rep.slow_pe_period_s
             )
         };
+        let total_s = (CalDir::East.pulses() as f64 * self.wizard.cal_pulse_ms as f64) / 1000.0;
+        let summary = CalibSummary {
+            east_unit: rep.matrix.east_unit,
+            north_unit: rep.matrix.north_unit,
+            ra_rate_as_s: rep.measured_guide_rate_as_s,
+            dec_rate_as_s: rep.cal_dec_px_per_s * self.plate_scale(),
+            ra_dist_px: rep.cal_ra_px_per_s * total_s,
+            dec_dist_px: rep.cal_dec_px_per_s * total_s,
+            dec_deg: self.mount_state.connected.then_some(rep.matrix.cal_dec_deg),
+            pier_side: rep.matrix.cal_pier_side,
+        };
+        self.finish_calibration(summary);
         self.active_tab = ActiveTab::LiveViewport;
+    }
+
+    /// Nach jeder Kalibrierung (Assistent oder QuickCal): gegen die gespeicherte prüfen, Befunde
+    /// melden und die neue als calibration.toml speichern.
+    pub(in crate::ui) fn finish_calibration(&mut self, cur: CalibSummary) {
+        let (focal, pixel, bin) = (
+            self.cfg.optics.focal_length_mm,
+            self.cfg.optics.pixel_size_um,
+            self.cfg.hardware.camera_binning,
+        );
+        let prev = self
+            .stored_calibration
+            .filter(|s| s.matches_equipment(focal, pixel, bin))
+            .map(|s| CalibSummary {
+                east_unit: s.east_unit,
+                north_unit: s.north_unit,
+                ra_rate_as_s: s.ra_rate_as_s,
+                dec_rate_as_s: s.dec_rate_as_s,
+                ra_dist_px: s.ra_dist_px,
+                dec_dist_px: s.dec_dist_px,
+                dec_deg: s.dec_known.then_some(s.cal_dec_deg),
+                pier_side: s.cal_pier_side,
+            });
+        self.calib_issues = calib_check::check(&cur, prev.as_ref());
+        for issue in &self.calib_issues {
+            append_session_log("WARN", &cal_issue_text(issue));
+        }
+        if let Some(first) = self.calib_issues.first() {
+            self.status_line = format!("⚠ {}", cal_issue_text(first));
+        }
+
+        let stored = StoredCalibration {
+            east_unit: self.calib_matrix.east_unit,
+            north_unit: self.calib_matrix.north_unit,
+            cal_dec_deg: self.calib_matrix.cal_dec_deg,
+            cal_pier_side: self.calib_matrix.cal_pier_side,
+            cal_rotator_deg: self.calib_matrix.cal_rotator_deg,
+            dec_known: cur.dec_deg.is_some(),
+            ra_rate_as_s: self.controller.params.guide_rate_arcsec_s,
+            dec_rate_as_s: cur.dec_rate_as_s.max(0.0),
+            ra_dist_px: cur.ra_dist_px,
+            dec_dist_px: cur.dec_dist_px,
+            dec_backlash_ms: self.controller.params.dec_backlash_ms,
+            focal_length_mm: focal,
+            pixel_size_um: pixel,
+            binning: bin,
+            unix_time_s: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        };
+        if !stored.is_plausible() {
+            return;
+        }
+        match stored.save(CALIBRATION_FILE) {
+            Ok(()) => self.stored_calibration = Some(stored),
+            Err(e) => append_session_log("WARN", &format!("calibration.toml: {e}")),
+        }
     }
 
     /// Vergleicht die eingetragene Brennweite mit der aus der Kalibrierung gemessenen
@@ -513,13 +681,19 @@ impl ArgusApp {
     /// Übernimmt die gemessene Brennweite. Die gemessene Guide-Rate wurde mit dem alten Maßstab in
     /// Bogensekunden umgerechnet und wird mitskaliert, damit die Pulslängen unverändert stimmen.
     pub(in crate::ui) fn apply_measured_focal_length(&mut self) {
-        let Some(c) = self.focal_warning.take() else { return };
+        let Some(c) = self.focal_warning.take() else {
+            return;
+        };
         let old = self.cfg.optics.focal_length_mm.max(1.0);
         let new = c.measured_mm.round().max(1.0);
         self.cfg.optics.focal_length_mm = new;
         self.controller.params.guide_rate_arcsec_s *= old / new;
+        self.controller.params.guide_rate_dec_arcsec_s *= old / new;
         self.save_config();
-        append_session_log("INFO", &format!("Brennweite übernommen: {old:.0} mm -> {new:.0} mm"));
+        append_session_log(
+            "INFO",
+            &format!("Brennweite übernommen: {old:.0} mm -> {new:.0} mm"),
+        );
         self.status_line = if is_de() {
             format!("Brennweite auf {new:.0} mm gesetzt. Für exakte PPEC-Werte neu kalibrieren.")
         } else {

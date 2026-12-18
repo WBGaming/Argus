@@ -51,6 +51,23 @@ impl ArgusApp {
                     )
                 });
             }
+            if ui
+                .checkbox(
+                    &mut self.cfg.hardware.auto_reconnect,
+                    t(
+                        "Reconnect automatically when camera or mount stops responding (up to 3 attempts)",
+                        "Automatisch neu verbinden, wenn Kamera oder Montierung nicht mehr antworten (bis zu 3 Versuche)",
+                    ),
+                )
+                .on_hover_text(t(
+                    "After 3 failed reads, a frame timeout or lost mount telemetry, Argus reconnects after 2, 5 and 10 s. Guiding resumes and re-acquires the star. If all attempts fail, guiding stops with an error.",
+                    "Nach 3 Auslesefehlern, ausbleibenden Bildern oder fehlender Montierungs-Telemetrie verbindet Argus nach 2, 5 und 10 s neu. Das Guiding läuft weiter und fängt den Stern neu ein. Scheitern alle Versuche, stoppt das Guiding mit Fehlermeldung.",
+                ))
+                .changed()
+            {
+                // Ein bereits laufender Ablauf endet regulär (Erfolg oder Fehlerzustand)
+                self.save_config();
+            }
             ui.add_space(6.0);
 
             // ==================================================================

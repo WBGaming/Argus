@@ -70,30 +70,11 @@ impl ArgusApp {
                     self.orchestrator.stop();
                     self.phd2_logger.end_session();
                     self.reset_temporal_state();
-                } else if let Some((seq_len, patch_size)) = self
-                    .model_mgr
-                    .active_manifest()
-                    .map(|m| (m.seq_len, m.patch_size))
-                {
-                    self.graph_panel.clear();
-                    self.reset_temporal_state();
-                    let mut combined = self.manual_preferred_stars.clone();
-                    for s in &self.detected_stars {
-                        if !combined
-                            .iter()
-                            .any(|m| (m.x - s.x).hypot(m.y - s.y) < 12.0)
-                        {
-                            combined.push(s.clone());
-                        }
-                    }
-                    self.orchestrator.lock_stars(
-                        &combined,
-                        seq_len,
-                        patch_size,
-                    );
-                    if self.orchestrator.active {
-                        self.begin_phd2_log_session();
-                    }
+                    self.auto_save_mount_profile();
+                } else if self.calib_matrix.valid {
+                    self.start_guiding_session();
+                } else {
+                    self.uncal_dialog_open = true;
                 }
             }
         });

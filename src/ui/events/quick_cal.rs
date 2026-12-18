@@ -1,0 +1,168 @@
+//! Achsen-Kalibrierung während des Guidings (QuickCal), wenn ohne Assistent gestartet wurde.
+//! Misst die Pulswirkung über die fusionierte Ablage aller Sterne; Regler, PPEC und
+//! Kalibrierungs-Überwachung ruhen so lange.
+
+use crate::control::calib_check::CalibSummary;
+use crate::control::quick_cal::{QuickCal, QuickCalFailure, QuickCalStep};
+use crate::ui::ArgusApp;
+use crate::ui::helpers::{append_session_log, dec_rate_from_calibration};
+use crate::ui::i18n::{is_de, t};
+use crate::ui::wizard::CalibMatrix;
+
+impl ArgusApp {
+    /// Startet QuickCal, falls ohne gültige Kalibrierung geguidet wird und noch keine läuft.
+    pub(in crate::ui) fn ensure_quick_cal(&mut self) {
+        if self.calib_matrix.valid || self.quick_cal.is_some() {
+            return;
+        }
+        self.quick_cal = Some(QuickCal::new(self.wizard.cal_pulse_ms.clamp(100, 1600)));
+        self.status_line = t(
+            "Not calibrated: measuring the mount axes while guiding...",
+            "Nicht kalibriert: Montierungsachsen werden beim Guiden vermessen...",
+        )
+        .into();
+        append_session_log("CAL", "QuickCal started (guiding without calibration)");
+    }
+
+    /// Ein Bild für QuickCal. `dx_as`/`dy_as`: fusionierte Ablage auf dem Sensor in Bogensekunden.
+    pub(in crate::ui) fn quick_cal_frame(&mut self, dx_as: f64, dy_as: f64) {
+        let Some(qc) = self.quick_cal.as_mut() else {
+            return;
+        };
+        let step = qc.feed(dx_as, dy_as);
+        self.handle_quick_cal_step(step);
+    }
+
+    /// Bild ohne verwertbare Sterne: verzögert QuickCal, nach zu vielen Ausfällen Abbruch.
+    pub(in crate::ui) fn quick_cal_missed_frame(&mut self) {
+        let Some(qc) = self.quick_cal.as_mut() else {
+            return;
+        };
+        let step = qc.missed_frame();
+        self.handle_quick_cal_step(step);
+    }
+
+    fn handle_quick_cal_step(&mut self, step: QuickCalStep) {
+        self.last_applied_ra_arcsec = 0.0;
+        self.last_applied_dec_arcsec = 0.0;
+        self.last_ppec_ff_arcsec = 0.0;
+        match step {
+            QuickCalStep::Pulse(p) => {
+                let pct = self.quick_cal.as_ref().map(|q| q.progress()).unwrap_or(0.0) * 100.0;
+                let clearing = self.quick_cal.as_ref().and_then(|q| q.clearing());
+                self.send_pulse_logged(
+                    "CAL",
+                    p.ra_dir,
+                    p.ra_ms,
+                    p.dec_dir,
+                    p.dec_ms,
+                    match clearing {
+                        Some((n, max)) => format!("QuickCal DEC backlash clearing {n}/{max}"),
+                        None => format!("QuickCal {pct:.0}%"),
+                    },
+                );
+                self.status_line = match (clearing, is_de()) {
+                    (Some((n, max)), true) => {
+                        format!("Kalibrierung beim Guiden: DEC-Getriebespiel freiräumen (Nord {n}/max. {max})")
+                    }
+                    (Some((n, max)), false) => {
+                        format!("Calibrating while guiding: clearing DEC backlash (North {n}/max. {max})")
+                    }
+                    (None, true) => format!("Kalibrierung beim Guiden: {pct:.0} %"),
+                    (None, false) => format!("Calibrating while guiding: {pct:.0} %"),
+                };
+            }
+            QuickCalStep::Wait => {}
+            QuickCalStep::Restarted { pulse_ms } => {
+                append_session_log("CAL", &format!("QuickCal: too little motion, retry with {pulse_ms} ms pulses"));
+                self.status_line = if is_de() {
+                    format!("Zu wenig Bewegung, Kalibrierung neu mit {pulse_ms} ms Pulsen...")
+                } else {
+                    format!("Too little motion, recalibrating with {pulse_ms} ms pulses...")
+                };
+            }
+            QuickCalStep::Done(r) => {
+                self.quick_cal = None;
+                self.calib_matrix = CalibMatrix {
+                    east_unit: r.east_unit,
+                    north_unit: r.north_unit,
+                    cal_dec_deg: self.mount_state.dec_deg,
+                    cal_pier_side: self.mount_state.side_of_pier,
+                    cal_rotator_deg: self.current_rotator_deg(),
+                    valid: true,
+                };
+                self.controller.params.guide_rate_arcsec_s = r.ra_as_per_s.clamp(1.5, 20.0);
+                self.controller.params.guide_rate_dec_arcsec_s =
+                    dec_rate_from_calibration(r.dec_as_per_s, self.controller.params.guide_rate_arcsec_s);
+                self.reset_temporal_state();
+                self.calib_health.clear_warning();
+                let msg = format!(
+                    "QuickCal done: angle {:.1} deg, RA {:.2}\"/s, DEC {:.2}\"/s, DEC backlash {} after {} ms North",
+                    r.angle_deg,
+                    r.ra_as_per_s,
+                    r.dec_as_per_s,
+                    if r.dec_clear_ok { "cleared" } else { "NOT cleared" },
+                    r.dec_clear_ms
+                );
+                append_session_log(if r.dec_clear_ok { "CAL" } else { "WARN" }, &msg);
+                self.status_line = if is_de() {
+                    format!(
+                        "✅ Beim Guiden kalibriert: Winkel {:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s",
+                        r.angle_deg, r.ra_as_per_s, r.dec_as_per_s
+                    )
+                } else {
+                    format!(
+                        "✅ Calibrated while guiding: angle {:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s",
+                        r.angle_deg, r.ra_as_per_s, r.dec_as_per_s
+                    )
+                };
+                let ps = self.plate_scale().max(0.01);
+                self.finish_calibration(CalibSummary {
+                    east_unit: r.east_unit,
+                    north_unit: r.north_unit,
+                    ra_rate_as_s: r.ra_as_per_s,
+                    dec_rate_as_s: r.dec_as_per_s,
+                    ra_dist_px: r.ra_dist_as / ps,
+                    dec_dist_px: r.dec_dist_as / ps,
+                    dec_deg: self.mount_state.connected.then_some(self.mount_state.dec_deg),
+                    pier_side: self.mount_state.side_of_pier,
+                });
+            }
+            QuickCalStep::Failed(f) => {
+                self.quick_cal = None;
+                let reason = match f {
+                    QuickCalFailure::NoMotion => t(
+                        "the stars barely moved on guide pulses (check the guide cable / ST-4 or mount connection)",
+                        "die Sterne bewegen sich bei Guide-Pulsen kaum (Guide-Kabel / ST-4 oder Montierungsverbindung prüfen)",
+                    ),
+                    QuickCalFailure::NotOrthogonal => t(
+                        "RA and DEC moved in nearly the same direction (strong backlash or wind?)",
+                        "RA und DEC bewegen sich fast in dieselbe Richtung (starkes Getriebespiel oder Wind?)",
+                    ),
+                    QuickCalFailure::StarsLost => t(
+                        "the stars were lost for too long",
+                        "die Sterne waren zu lange verloren",
+                    ),
+                };
+                append_session_log("CAL", &format!("QuickCal failed: {reason}"));
+                if let Some(st) = self.settling.take() {
+                    self.nina_bridge.broadcast_settle_done_status(
+                        1,
+                        Some(t("Calibration failed", "Kalibrierung fehlgeschlagen")),
+                        st.total_frames,
+                        st.dropped_frames,
+                    );
+                }
+                self.orchestrator.stop();
+                self.phd2_logger.end_session();
+                self.reset_temporal_state();
+                self.status_line = if is_de() {
+                    format!("⚠ Guiding gestoppt: Kalibrierung fehlgeschlagen, {reason}. Bitte den Assistenten nutzen.")
+                } else {
+                    format!("⚠ Guiding stopped: calibration failed, {reason}. Please use the Wizard.")
+                };
+                self.last_error = Some(self.status_line.clone());
+            }
+        }
+    }
+}
