@@ -3,7 +3,7 @@
 
 use crate::control::quick_cal::{CalSegment, CalTrailPoint};
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 const COL_RA: egui::Color32 = egui::Color32::from_rgb(235, 160, 90);
@@ -16,6 +16,8 @@ const COL_GUIDE: egui::Color32 = egui::Color32::from_rgb(120, 125, 135);
 pub(in crate::ui) struct CalViewSnapshot {
     pub center: (f32, f32),
     pub trail: Vec<CalTrailPoint>,
+    /// Zielstrecke (px)
+    pub target_px: f32,
     pub axes: Option<((f64, f64), (f64, f64))>,
 }
 
@@ -52,7 +54,8 @@ impl ArgusApp {
                 .iter()
                 .map(|p| CalTrailPoint { x: p.x / ps, y: p.y / ps, seg: p.seg })
                 .collect();
-            return Some((CalViewSnapshot { center, trail, axes: None }, true));
+            let target_px = (qc.target_as() / ps) as f32;
+            return Some((CalViewSnapshot { center, trail, target_px, axes: None }, true));
         }
         if let Some(s) = self.cal_view_last.as_ref() {
             return Some((s.clone(), false));
@@ -64,7 +67,12 @@ impl ArgusApp {
             return None;
         }
         Some((
-            CalViewSnapshot { center, trail: self.wizard.cal_trail().to_vec(), axes },
+            CalViewSnapshot {
+                center,
+                trail: self.wizard.cal_trail().to_vec(),
+                target_px: self.wizard.cal_target_now() as f32,
+                axes,
+            },
             running,
         ))
     }
@@ -98,7 +106,7 @@ impl ArgusApp {
         };
 
         // Ausschnitt: Zielstrecke und Spur sollen hineinpassen
-        let target_px = self.cfg.guiding.cal_target_px as f32;
+        let target_px = snap.target_px;
         let reach = snap
             .trail
             .iter()
@@ -184,11 +192,12 @@ impl ArgusApp {
                 let angle = e.1.atan2(e.0).to_degrees().rem_euclid(360.0);
                 let cos = ((e.0 * n.0 + e.1 * n.1) / (el * nl)).clamp(-1.0, 1.0);
                 let ortho = (cos.acos().to_degrees() - 90.0).abs();
-                result_txt = Some(if is_de() {
-                    format!("Winkel {angle:.1}° | Abweichung vom rechten Winkel {ortho:.1}°")
-                } else {
-                    format!("Angle {angle:.1}° | deviation from right angle {ortho:.1}°")
-                });
+                result_txt = Some(l10n!(
+                    "Angle {angle:.1}° | deviation from right angle {ortho:.1}°",
+                    "Winkel {angle:.1}° | Abweichung vom rechten Winkel {ortho:.1}°",
+                    angle = angle,
+                    ortho = ortho,
+                ));
             }
         }
 
@@ -197,11 +206,13 @@ impl ArgusApp {
             ui.small(txt);
         } else if let Some(last) = snap.trail.last() {
             let dist = last.x.hypot(last.y);
-            ui.small(if is_de() {
-                format!("{}: {dist:.1} px vom Start (Ziel {target_px:.0} px)", seg_label(last.seg))
-            } else {
-                format!("{}: {dist:.1} px from start (target {target_px:.0} px)", seg_label(last.seg))
-            });
+            ui.small(l10n!(
+                "{}: {dist:.1} px from start (target {target_px:.0} px)",
+                "{}: {dist:.1} px vom Start (Ziel {target_px:.0} px)",
+                seg_label(last.seg),
+                dist = dist,
+                target_px = target_px,
+            ));
         }
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(COL_RA, "● RA");

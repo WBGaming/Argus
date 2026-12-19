@@ -298,15 +298,17 @@ impl V3FinetuneWorker {
                             }
                             Err(e) => {
                                 if let Ok(mut g) = state.lock() {
-                                    g.error = Some(format!("Warte-Fehler bei Finetuning: {e}"));
+                                    g.error = Some(crate::ui::i18n::l10n!("Error waiting for fine-tuning: {e}", "Warte-Fehler bei Finetuning: {e}", e = e));
                                 }
                             }
                         }
                     }
                     Err(e) => {
                         if let Ok(mut g) = state.lock() {
-                            g.error = Some(format!(
-                                "Konnte Python-Finetuning nicht starten ({e}). Ist 'python' im PATH?"
+                            g.error = Some(crate::ui::i18n::l10n!(
+                                "Could not start Python fine-tuning ({e}). Is 'python' on the PATH?",
+                                "Konnte Python-Finetuning nicht starten ({e}). Ist 'python' im PATH?",
+                                e = e
                             ));
                         }
                         break;

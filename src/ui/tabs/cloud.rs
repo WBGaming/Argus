@@ -5,7 +5,7 @@ use crate::cloud::{
     spawn_upload_training_samples,
 };
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
@@ -122,19 +122,12 @@ impl ArgusApp {
                             .iter()
                             .map(|m| m.size as f64 / (1024.0 * 1024.0))
                             .sum();
-                        let dl_all_lbl = if is_de() {
-                            format!(
-                                "⬇ Alle fehlenden Modelle laden ({} Dateien, {:.1} MB)",
-                                missing_or_outdated.len(),
-                                total_mb
-                            )
-                        } else {
-                            format!(
-                                "⬇ Download all missing models ({} files, {:.1} MB)",
-                                missing_or_outdated.len(),
-                                total_mb
-                            )
-                        };
+                        let dl_all_lbl = l10n!(
+                            "⬇ Download all missing models ({} files, {:.1} MB)",
+                            "⬇ Alle fehlenden Modelle laden ({} Dateien, {:.1} MB)",
+                            missing_or_outdated.len(),
+                            total_mb,
+                        );
                         let btn = egui::Button::new(
                             egui::RichText::new(dl_all_lbl)
                                 .strong()
@@ -283,11 +276,11 @@ impl ArgusApp {
                 ui.add_space(6.0);
                 let collected = self.training_collector.len();
                 ui.horizontal(|ui| {
-                    ui.label(if is_de() {
-                        format!("Gesammelte Samples dieser Session: {collected}")
-                    } else {
-                        format!("Collected samples this session: {collected}")
-                    });
+                    ui.label(l10n!(
+                        "Collected samples this session: {collected}",
+                        "Gesammelte Samples dieser Session: {collected}",
+                        collected = collected,
+                    ));
                     let can_send = collected > 0 && !snapshot.is_uploading_training;
                     if ui
                         .add_enabled(

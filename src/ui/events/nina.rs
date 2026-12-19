@@ -5,7 +5,7 @@ use crate::hardware::alpaca::CameraCmd;
 use crate::hardware::nina_bridge::NinaCmd;
 use crate::hardware::telescope::MountCmd;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::star_tracking::SettlingState;
 use crate::ui::wizard::CalibMatrix;
 use eframe::egui;
@@ -50,11 +50,12 @@ impl ArgusApp {
                             dropped_frames: 0,
                             last_dist_px: 0.0,
                         });
-                        self.status_line = if is_de() {
-                            format!("N.I.N.A. Guide-Start — Beruhigung < {:.2} px für {:.0}s...", sp.pixels, sp.time_s)
-                        } else {
-                            format!("N.I.N.A. Guide Start — settling < {:.2} px for {:.0}s...", sp.pixels, sp.time_s)
-                        };
+                        self.status_line = l10n!(
+                            "N.I.N.A. Guide Start — settling < {:.2} px for {:.0}s...",
+                            "N.I.N.A. Guide-Start — Beruhigung < {:.2} px für {:.0}s...",
+                            sp.pixels,
+                            sp.time_s,
+                        );
                     } else {
                         self.nina_bridge.broadcast_settle_done_status(
                             1,
@@ -129,11 +130,14 @@ impl ArgusApp {
                             dropped_frames: 0,
                             last_dist_px: pixels,
                         });
-                        self.status_line = if is_de() {
-                            format!("N.I.N.A. Dither ({dx:+.1}, {dy:+.1} px) — Beruhigung < {:.2} px für {:.0}s...", sp.pixels, sp.time_s)
-                        } else {
-                            format!("N.I.N.A. Dither ({dx:+.1}, {dy:+.1} px) — settling < {:.2} px for {:.0}s...", sp.pixels, sp.time_s)
-                        };
+                        self.status_line = l10n!(
+                            "N.I.N.A. Dither ({dx:+.1}, {dy:+.1} px) — settling < {:.2} px for {:.0}s...",
+                            "N.I.N.A. Dither ({dx:+.1}, {dy:+.1} px) — Beruhigung < {:.2} px für {:.0}s...",
+                            sp.pixels,
+                            sp.time_s,
+                            dx = dx,
+                            dy = dy,
+                        );
                     } else {
                         self.nina_bridge.broadcast_settle_done_status(
                             1,
@@ -278,6 +282,7 @@ impl ArgusApp {
                     )
                     .into();
                 }
+                NinaCmd::SetProfile(rpc_id) => self.switch_profile_by_rpc_id(ctx, rpc_id),
                 NinaCmd::Shutdown => {
                     self.orchestrator.stop();
                     self.looping = false;

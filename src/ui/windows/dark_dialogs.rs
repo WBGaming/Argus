@@ -4,7 +4,7 @@ use crate::calibration::darks::build_exposure_schedule;
 use crate::hardware::alpaca::CameraCmd;
 use crate::ui::ArgusApp;
 use crate::ui::ops::{DarkDecision, dark_choice_label};
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -37,23 +37,15 @@ impl ArgusApp {
                     } else {
                         gains.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(", ")
                     };
-                    ui.small(if is_de() {
-                        format!(
-                            "Methode: {} | Gain: {gains_txt} | Stufen: {} | {} Bilder/Stufe | ca. {}",
-                            self.dark_cal.method.label(),
-                            sched_txt.join(", "),
-                            self.dark_target_frames,
-                            self.dark_scan_duration_label(&sched, gains.len().max(1)),
-                        )
-                    } else {
-                        format!(
-                            "Method: {} | Gain: {gains_txt} | Tiers: {} | {} frames/tier | approx. {}",
-                            self.dark_cal.method.label(),
-                            sched_txt.join(", "),
-                            self.dark_target_frames,
-                            self.dark_scan_duration_label(&sched, gains.len().max(1)),
-                        )
-                    });
+                    ui.small(l10n!(
+                        "Method: {} | Gain: {gains_txt} | Tiers: {} | {} frames/tier | approx. {}",
+                        "Methode: {} | Gain: {gains_txt} | Stufen: {} | {} Bilder/Stufe | ca. {}",
+                        self.dark_cal.method.label(),
+                        sched_txt.join(", "),
+                        self.dark_target_frames,
+                        self.dark_scan_duration_label(&sched, gains.len().max(1)),
+                        gains_txt = gains_txt,
+                    ));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui
@@ -93,11 +85,11 @@ impl ArgusApp {
                                 active: true,
                                 exposure_s: first_exp,
                             });
-                            self.status_line = if is_de() {
-                                format!("🌑 Dunkelbild-Bibliothek gestartet ({first_exp:.2}s) — Kappe drauf lassen...")
-                            } else {
-                                format!("🌑 Dark Library started ({first_exp:.2}s) — keep dust cap on...")
-                            };
+                            self.status_line = l10n!(
+                                "🌑 Dark Library started ({first_exp:.2}s) — keep dust cap on...",
+                                "🌑 Dunkelbild-Bibliothek gestartet ({first_exp:.2}s) — Kappe drauf lassen...",
+                                first_exp = first_exp,
+                            );
                         }
                         if ui.button(t("Cancel", "Abbrechen")).clicked() {
                             self.dark_cap_confirm_open = false;
@@ -147,33 +139,23 @@ impl ArgusApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(if is_de() {
-                    format!(
-                        "Für Gain {gain_txt} · Bin {} · {w}×{h} · {:.2} s gibt es kein Dark innerhalb der Gain-Toleranz (±{tol}).",
-                        prompt.bin,
-                        prompt.exposure_ms as f64 / 1000.0
-                    )
-                } else {
-                    format!(
-                        "There is no dark within the gain tolerance (±{tol}) for gain {gain_txt} · bin {} · {w}×{h} · {:.2} s.",
-                        prompt.bin,
-                        prompt.exposure_ms as f64 / 1000.0
-                    )
-                });
+                ui.label(l10n!(
+                    "There is no dark within the gain tolerance (±{tol}) for gain {gain_txt} · bin {} · {w}×{h} · {:.2} s.",
+                    "Für Gain {gain_txt} · Bin {} · {w}×{h} · {:.2} s gibt es kein Dark innerhalb der Gain-Toleranz (±{tol}).",
+                    prompt.bin,
+                    prompt.exposure_ms as f64 / 1000.0,
+                    tol = tol,
+                    gain_txt = gain_txt,
+                    w = w,
+                    h = h,
+                ));
                 if let Some(ref n) = prompt.nearest {
-                    ui.label(if is_de() {
-                        format!(
-                            "Nächstliegendes: {} (Gain-Abweichung {}).",
-                            dark_choice_label(n),
-                            n.gain_delta.map(|d| d.to_string()).unwrap_or_else(|| "?".into())
-                        )
-                    } else {
-                        format!(
-                            "Nearest: {} (gain difference {}).",
-                            dark_choice_label(n),
-                            n.gain_delta.map(|d| d.to_string()).unwrap_or_else(|| "?".into())
-                        )
-                    });
+                    ui.label(l10n!(
+                        "Nearest: {} (gain difference {}).",
+                        "Nächstliegendes: {} (Gain-Abweichung {}).",
+                        dark_choice_label(n),
+                        n.gain_delta.map(|d| d.to_string()).unwrap_or_else(|| "?".into()),
+                    ));
                 } else {
                     ui.label(t(
                         "None of the existing darks fits this image size.",
@@ -234,15 +216,11 @@ impl ArgusApp {
                         "Das Bild ist sehr hell. Es fällt Licht auf den Sensor (Kappe ab, Tageslicht oder Lampe?).",
                     )
                     .to_string()
-                } else if is_de() {
-                    format!(
-                        "Argus sieht noch {} Sterne im Bild. Darks müssen ohne Licht aufgenommen werden, sonst landen Sterne im Dark und werden später vom Bild abgezogen.",
-                        check.stars
-                    )
                 } else {
-                    format!(
+                    l10n!(
                         "Argus still sees {} stars in the image. Darks must be captured without light, otherwise stars end up in the dark and are subtracted from later images.",
-                        check.stars
+                        "Argus sieht noch {} Sterne im Bild. Darks müssen ohne Licht aufgenommen werden, sonst landen Sterne im Dark und werden später vom Bild abgezogen.",
+                        check.stars,
                     )
                 });
                 ui.small(t(

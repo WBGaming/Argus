@@ -63,7 +63,7 @@ impl ArgusApp {
                     ui.strong(t("Mode", "Modus"));
                     ui.strong(t("RA Command", "RA-Befehl"));
                     ui.strong(t("DEC Command", "DEC-Befehl"));
-                    ui.strong("Details");
+                    ui.strong(t("Details", "Details"));
                     ui.end_row();
                     for e in self.pulse_log.iter().rev() {
                         ui.monospace(&e.ts);

@@ -9,7 +9,7 @@ use crate::calibration::darks::{DarkChoice, choose_dark};
 use crate::hardware::CameraFrame;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::{l10n, t};
 
 /// Entscheidung des Nutzers für eine Einstellung ohne passendes Dark (gilt für diese Sitzung).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,15 +33,14 @@ pub(in crate::ui) struct DarkPrompt {
 pub(in crate::ui) fn dark_choice_label(c: &DarkChoice) -> String {
     let gain = match c.entry.gain {
         Some(g) => format!("Gain {g}"),
-        None if is_de() => "Gain unbekannt".into(),
-        None => "gain unknown".into(),
+        None => t("gain unknown", "Gain unbekannt").into(),
     };
     let derived = if c.bin_factor > 1 {
-        if is_de() {
-            format!(" (für Bin {} umgerechnet)", c.bin_factor)
-        } else {
-            format!(" (converted for bin {})", c.bin_factor)
-        }
+        l10n!(
+            " (converted for bin {})",
+            " (für Bin {} umgerechnet)",
+            c.bin_factor,
+        )
     } else {
         String::new()
     };
@@ -82,7 +81,7 @@ impl ArgusApp {
             self.wizard.report.hot_pixels.clear();
         }
 
-        self.dark_cal.refresh_library_list("mounts");
+        self.dark_cal.refresh_library_list(self.dark_parent());
         self.dark_missing_warning = None;
         if !self.dark_cal.enabled || self.dark_cal.library_entries.is_empty() {
             self.dark_cal.profile = None;
@@ -105,11 +104,14 @@ impl ArgusApp {
             self.dark_active_path = None;
             let bin = self.cam_info.as_ref().map(|c| c.bin_x).unwrap_or(1);
             let gain_txt = gain.map(|g| g.to_string()).unwrap_or_else(|| "?".into());
-            let msg = if is_de() {
-                format!("Kein passendes Dark für Gain {gain_txt} · Bin {bin} · {w}×{h}. Hotpixel werden bereinigt, Amp-Glow nicht abgezogen.")
-            } else {
-                format!("No matching dark for gain {gain_txt} · bin {bin} · {w}×{h}. Hot pixels are cleaned, amp glow is not removed.")
-            };
+            let msg = l10n!(
+                "No matching dark for gain {gain_txt} · bin {bin} · {w}×{h}. Hot pixels are cleaned, amp glow is not removed.",
+                "Kein passendes Dark für Gain {gain_txt} · Bin {bin} · {w}×{h}. Hotpixel werden bereinigt, Amp-Glow nicht abgezogen.",
+                gain_txt = gain_txt,
+                bin = bin,
+                w = w,
+                h = h,
+            );
             append_session_log("WARN", &msg);
             self.dark_missing_warning = Some(msg);
             if decision.is_none() && !self.dark_cal.is_scanning() && !self.wizard.is_running() {
@@ -138,17 +140,12 @@ impl ArgusApp {
                 append_session_log("INFO", &format!("Dark loaded: {}{mode}", dark_choice_label(&c)));
                 if !c.within_tolerance {
                     let gain_txt = gain.map(|g| g.to_string()).unwrap_or_else(|| "?".into());
-                    self.dark_missing_warning = Some(if is_de() {
-                        format!(
-                            "Dark außerhalb der Gain-Toleranz in Gebrauch ({}, aktuell Gain {gain_txt}).",
-                            dark_choice_label(&c)
-                        )
-                    } else {
-                        format!(
-                            "Using a dark outside the gain tolerance ({}, current gain {gain_txt}).",
-                            dark_choice_label(&c)
-                        )
-                    });
+                    self.dark_missing_warning = Some(l10n!(
+                        "Using a dark outside the gain tolerance ({}, current gain {gain_txt}).",
+                        "Dark außerhalb der Gain-Toleranz in Gebrauch ({}, aktuell Gain {gain_txt}).",
+                        dark_choice_label(&c),
+                        gain_txt = gain_txt,
+                    ));
                 }
             }
             Err(e) => {

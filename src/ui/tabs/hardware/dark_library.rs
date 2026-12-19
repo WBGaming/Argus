@@ -3,7 +3,7 @@
 use crate::calibration::darks::{DarkCaptureMethod, build_exposure_schedule};
 use crate::ui::ArgusApp;
 use crate::ui::helpers::choice_combo;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -55,8 +55,7 @@ impl ArgusApp {
                 ui.label(t("Gains:", "Gains:"));
                 let cur = self.cam_info.as_ref().and_then(|i| i.gain);
                 let hint = match cur {
-                    Some(g) if is_de() => format!("leer = aktueller Gain ({g})"),
-                    Some(g) => format!("empty = current gain ({g})"),
+                    Some(g) => l10n!("empty = current gain ({g})", "leer = aktueller Gain ({g})", g = g),
                     None => t("empty = current gain", "leer = aktueller Gain").to_string(),
                 };
                 let resp = ui.add(
@@ -100,14 +99,14 @@ impl ArgusApp {
         if self.dark_multi_mode {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.dark_cal.is_scanning(), |ui| {
-                    ui.label("Min (s):");
+                    ui.label(t("Min (s):", "Min (s):"));
                     ui.add(
                         egui::DragValue::new(&mut self.dark_min_exp_s)
                             .range(0.05..=5.0)
                             .speed(0.05)
                             .fixed_decimals(2),
                     );
-                    ui.label("Max (s):");
+                    ui.label(t("Max (s):", "Max (s):"));
                     ui.add(
                         egui::DragValue::new(&mut self.dark_max_exp_s)
                             .range(0.1..=10.0)
@@ -180,21 +179,28 @@ impl ArgusApp {
             if s_tot > 1 {
                 ui.add(
                     egui::ProgressBar::new(total_frac)
-                        .text(if is_de() {
-                            format!("📚 Gesamt-Bibliothek: Stufe {s_idx}/{s_tot} ({s_exp:.2}s{gain_tag}) — {:.0}%", total_frac * 100.0)
-                        } else {
-                            format!("📚 Full Library: Tier {s_idx}/{s_tot} ({s_exp:.2}s{gain_tag}) — {:.0}%", total_frac * 100.0)
-                        })
+                        .text(l10n!(
+                            "📚 Full Library: Tier {s_idx}/{s_tot} ({s_exp:.2}s{gain_tag}) — {:.0}%",
+                            "📚 Gesamt-Bibliothek: Stufe {s_idx}/{s_tot} ({s_exp:.2}s{gain_tag}) — {:.0}%",
+                            total_frac * 100.0,
+                            s_idx = s_idx,
+                            s_tot = s_tot,
+                            s_exp = s_exp,
+                            gain_tag = gain_tag,
+                        ))
                         .animate(true),
                 );
             }
             ui.add(
                 egui::ProgressBar::new(step_frac)
-                    .text(if is_de() {
-                        format!("🌑 Aktuelle Stufe ({s_exp:.2}s): {got}/{tot} Bilder ({:.0}%)", step_frac * 100.0)
-                    } else {
-                        format!("🌑 Current Tier ({s_exp:.2}s): {got}/{tot} frames ({:.0}%)", step_frac * 100.0)
-                    })
+                    .text(l10n!(
+                        "🌑 Current Tier ({s_exp:.2}s): {got}/{tot} frames ({:.0}%)",
+                        "🌑 Aktuelle Stufe ({s_exp:.2}s): {got}/{tot} Bilder ({:.0}%)",
+                        step_frac * 100.0,
+                        s_exp = s_exp,
+                        got = got,
+                        tot = tot,
+                    ))
                     .animate(true),
             );
         } else if let Some(ref prof) = self.dark_cal.profile {
@@ -203,17 +209,11 @@ impl ArgusApp {
                 .map(|g| format!("Gain {g}"))
                 .unwrap_or_else(|| t("gain unknown", "Gain unbekannt").into());
             let derived_txt = match prof.derived {
-                Some(d) if is_de() => format!(
-                    " | aus Bin-1-Dark umgerechnet ({}×{}, {})",
-                    d.factor,
-                    d.factor,
-                    if d.summed { "summiert" } else { "gemittelt" }
-                ),
-                Some(d) => format!(
-                    " | converted from finer dark ({}×{}, {})",
-                    d.factor,
-                    d.factor,
-                    if d.summed { "summed" } else { "averaged" }
+                Some(d) => l10n!(
+                    " | converted from finer dark ({f}×{f}, {mode})",
+                    " | aus Bin-1-Dark umgerechnet ({f}×{f}, {mode})",
+                    f = d.factor,
+                    mode = if d.summed { t("summed", "summiert") } else { t("averaged", "gemittelt") }
                 ),
                 None => String::new(),
             };
@@ -245,7 +245,7 @@ impl ArgusApp {
                 .spacing([12.0, 2.0])
                 .show(ui, |ui| {
                     ui.small(t("Size", "Größe"));
-                    ui.small("Gain");
+                    ui.small(t("Gain", "Gain"));
                     ui.small(t("Exposure", "Belichtung"));
                     ui.small(t("Method", "Methode"));
                     ui.small(t("Frames", "Bilder"));
@@ -290,7 +290,7 @@ impl ArgusApp {
                 ));
             }
             if let Some(path) = to_delete {
-                self.dark_cal.delete_library_entry("mounts", &path);
+                self.dark_cal.delete_library_entry(self.dark_parent(), &path);
                 self.dark_active_path = None;
                 self.dark_checked_key = None;
             }

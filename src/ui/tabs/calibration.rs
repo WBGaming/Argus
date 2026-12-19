@@ -3,11 +3,11 @@
 //! und rechts die Mini-Ansicht.
 
 use crate::control::cal_position::CalPosQuality;
-use crate::control::calib_check::{CalAxis, CalIssue, pulse_for_distance};
-use crate::control::quick_cal::CalDir;
+use crate::control::calib_check::{CalAxis, CalGrade, CalIssue, CalRemark, pulse_for_distance};
+use crate::control::quick_cal::CAL_NOMINAL_PULSES;
 use crate::ui::ArgusApp;
 use crate::ui::ops::CalSlewPhase;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 /// Kürzeste und längste Pulslänge des Assistenten (ms).
@@ -22,59 +22,42 @@ pub(in crate::ui) fn cal_issue_text(issue: &CalIssue) -> String {
     };
     match issue {
         CalIssue::ShortDistance { axis: a, px } => {
-            if is_de() {
-                format!(
-                    "Kalibrierung: {} hat sich nur {px:.1} px bewegt. Längere Kalibrier-Pulse wählen.",
-                    axis(a)
-                )
-            } else {
-                format!(
-                    "Calibration: {} moved only {px:.1} px. Choose longer calibration pulses.",
-                    axis(a)
-                )
-            }
+            l10n!(
+                "Calibration: {} moved only {px:.1} px. Choose longer calibration pulses.",
+                "Kalibrierung: {} hat sich nur {px:.1} px bewegt. Längere Kalibrier-Pulse wählen.",
+                axis(a),
+                px = px,
+            )
         }
         CalIssue::NotOrthogonal { error_deg } => {
-            if is_de() {
-                format!(
-                    "Kalibrierung: RA und DEC stehen {error_deg:.0}° schief zueinander. Getriebespiel, Wind oder Polfehler-Drift? Neu kalibrieren."
-                )
-            } else {
-                format!(
-                    "Calibration: RA and DEC are {error_deg:.0}° off perpendicular. Backlash, wind or polar drift? Recalibrate."
-                )
-            }
+            l10n!(
+                "Calibration: RA and DEC are {error_deg:.0}° off perpendicular. Backlash, wind or polar drift? Recalibrate.",
+                "Kalibrierung: RA und DEC stehen {error_deg:.0}° schief zueinander. Getriebespiel, Wind oder Polfehler-Drift? Neu kalibrieren.",
+                error_deg = error_deg,
+            )
         }
         CalIssue::RateRatio { expected_ra_as_s, measured_ra_as_s } => {
-            if is_de() {
-                format!(
-                    "Kalibrierung: RA-Rate {measured_ra_as_s:.2}\"/s passt nicht zur DEC-Rate bei dieser Deklination (erwartet {expected_ra_as_s:.2}\"/s). Deklination der Montierung, DEC-Getriebespiel oder unterschiedliche Guide-Raten prüfen."
-                )
-            } else {
-                format!(
-                    "Calibration: RA rate {measured_ra_as_s:.2}\"/s does not fit the DEC rate at this declination (expected {expected_ra_as_s:.2}\"/s). Check the mount's declination, DEC backlash or different guide rates."
-                )
-            }
+            l10n!(
+                "Calibration: RA rate {measured_ra_as_s:.2}\"/s does not fit the DEC rate at this declination (expected {expected_ra_as_s:.2}\"/s). Check the mount's declination, DEC backlash or different guide rates.",
+                "Kalibrierung: RA-Rate {measured_ra_as_s:.2}\"/s passt nicht zur DEC-Rate bei dieser Deklination (erwartet {expected_ra_as_s:.2}\"/s). Deklination der Montierung, DEC-Getriebespiel oder unterschiedliche Guide-Raten prüfen.",
+                measured_ra_as_s = measured_ra_as_s,
+                expected_ra_as_s = expected_ra_as_s,
+            )
         }
         CalIssue::AngleChanged { deg } => {
-            if is_de() {
-                format!("Kalibrierung: Winkel weicht {deg:.1}° von der letzten Kalibrierung ab. Kamera verdreht?")
-            } else {
-                format!("Calibration: angle differs by {deg:.1}° from the last calibration. Camera rotated?")
-            }
+            l10n!(
+                "Calibration: angle differs by {deg:.1}° from the last calibration. Camera rotated?",
+                "Kalibrierung: Winkel weicht {deg:.1}° von der letzten Kalibrierung ab. Kamera verdreht?",
+                deg = deg,
+            )
         }
         CalIssue::RateChanged { axis: a, pct } => {
-            if is_de() {
-                format!(
-                    "Kalibrierung: {}-Rate weicht {pct:+.0} % von der letzten Kalibrierung ab. Guide-Rate der Montierung geändert?",
-                    axis(a)
-                )
-            } else {
-                format!(
-                    "Calibration: {} rate differs by {pct:+.0} % from the last calibration. Mount guide rate changed?",
-                    axis(a)
-                )
-            }
+            l10n!(
+                "Calibration: {} rate differs by {pct:+.0} % from the last calibration. Mount guide rate changed?",
+                "Kalibrierung: {}-Rate weicht {pct:+.0} % von der letzten Kalibrierung ab. Guide-Rate der Montierung geändert?",
+                axis(a),
+                pct = pct,
+            )
         }
     }
 }
@@ -101,7 +84,7 @@ impl ArgusApp {
                 let dec = if self.mount_state.connected { self.mount_state.dec_deg } else { 0.0 };
                 let ms = pulse_for_distance(
                     self.cfg.guiding.cal_target_px,
-                    CalDir::East.pulses(),
+                    CAL_NOMINAL_PULSES,
                     self.plate_scale(),
                     rate,
                     dec,
@@ -109,11 +92,11 @@ impl ArgusApp {
                     CAL_PULSE_MAX_MS,
                 );
                 if ui
-                    .button(if is_de() {
-                        format!("Pulslänge berechnen ({ms} ms)")
-                    } else {
-                        format!("Calculate pulse length ({ms} ms)")
-                    })
+                    .button(l10n!(
+                        "Calculate pulse length ({ms} ms)",
+                        "Pulslänge berechnen ({ms} ms)",
+                        ms = ms,
+                    ))
                     .on_hover_text(t(
                         "Like PHD2's calibration step calculator: pulse length so that the calibration pulses move the star by the target distance (from focal length, pixel size, guide rate and declination).",
                         "Wie der Rechner für die Kalibrier-Schrittweite in PHD2: Pulslänge, mit der die Kalibrier-Pulse den Stern um die Zielstrecke bewegen (aus Brennweite, Pixelgröße, Guide-Rate und Deklination).",
@@ -134,17 +117,14 @@ impl ArgusApp {
 
             if let Some(s) = self.stored_calibration.as_ref() {
                 let angle = s.east_unit.1.atan2(s.east_unit.0).to_degrees().rem_euclid(360.0);
-                ui.small(if is_de() {
-                    format!(
-                        "Gespeichert: Winkel {angle:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s | {:.0} mm",
-                        s.ra_rate_as_s, s.dec_rate_as_s, s.focal_length_mm
-                    )
-                } else {
-                    format!(
-                        "Stored: angle {angle:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s | {:.0} mm",
-                        s.ra_rate_as_s, s.dec_rate_as_s, s.focal_length_mm
-                    )
-                });
+                ui.small(l10n!(
+                    "Stored: angle {angle:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s | {:.0} mm",
+                    "Gespeichert: Winkel {angle:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s | {:.0} mm",
+                    s.ra_rate_as_s,
+                    s.dec_rate_as_s,
+                    s.focal_length_mm,
+                    angle = angle,
+                ));
             }
 
             if self.calib_matrix.valid
@@ -159,18 +139,82 @@ impl ArgusApp {
                 self.calib_matrix.valid = false;
                 self.controller.params.guide_rate_dec_arcsec_s = 0.0;
                 self.calib_issues.clear();
-            }
-
-            if !self.calib_issues.is_empty() {
-                ui.add_space(4.0);
-                for issue in &self.calib_issues {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(235, 203, 139),
-                        format!("⚠ {}", cal_issue_text(issue)),
-                    );
-                }
+                self.calib_quality = None;
             }
         });
+    }
+
+    /// Argus' eigenes Urteil über die letzte Kalibrierung: Ampel, Kennzahlen, Begründungen.
+    fn show_calibration_quality(&mut self, ui: &mut egui::Ui) {
+        let Some(q) = self.calib_quality.as_ref() else {
+            return;
+        };
+        let (col, verdict) = match q.grade {
+            CalGrade::Good => (
+                egui::Color32::from_rgb(120, 200, 140),
+                t("● Good: ready for guiding", "● Gut: bereit zum Guiden"),
+            ),
+            CalGrade::Fair => (
+                egui::Color32::from_rgb(235, 203, 139),
+                t("● Usable: guiding works, see notes", "● Brauchbar: Guiding funktioniert, siehe Hinweise"),
+            ),
+            CalGrade::Poor => (
+                egui::Color32::from_rgb(235, 110, 110),
+                t("● Poor: please recalibrate", "● Schlecht: bitte neu kalibrieren"),
+            ),
+        };
+        ui.add_space(8.0);
+        ui.group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.strong(t("Calibration quality", "Kalibrier-Qualität"));
+                ui.colored_label(col, egui::RichText::new(verdict).strong());
+            });
+            ui.label(l10n!(
+                "Axes {ortho:.1}° from perpendicular | travel RA {ra:.1} px, DEC {dec:.1} px",
+                "Achsen {ortho:.1}° vom rechten Winkel | Strecke RA {ra:.1} px, DEC {dec:.1} px",
+                ortho = q.ortho_err_deg,
+                ra = q.ra_dist_px,
+                dec = q.dec_dist_px,
+            ));
+            let warn = egui::Color32::from_rgb(235, 203, 139);
+            for issue in &self.calib_issues {
+                ui.colored_label(warn, format!("⚠ {}", cal_issue_text(issue)));
+            }
+            for r in &q.remarks {
+                ui.colored_label(warn, format!("• {}", cal_remark_text(r)));
+            }
+        });
+    }
+}
+
+/// Text eines Hinweises zur Kalibrier-Qualität (EN/DE).
+fn cal_remark_text(r: &CalRemark) -> String {
+    match r {
+        CalRemark::SlightlySkewed { error_deg } => l10n!(
+            "Axes slightly skewed ({error_deg:.1}°). Often light wind or DEC backlash; guiding compensates.",
+            "Achsen leicht schief ({error_deg:.1}°). Oft leichter Wind oder DEC-Spiel; das Guiding gleicht es aus.",
+            error_deg = error_deg,
+        ),
+        CalRemark::ShortishDistance { axis, px } => l10n!(
+            "{} travel is short ({px:.1} px). Longer calibration pulses give a more accurate angle.",
+            "{}-Strecke ist kurz ({px:.1} px). Längere Kalibrier-Pulse ergeben einen genaueren Winkel.",
+            match axis {
+                CalAxis::Ra => "RA",
+                CalAxis::Dec => "DEC",
+            },
+            px = px,
+        ),
+        CalRemark::DecBacklashNotCleared => t(
+            "DEC backlash could not be cleared. DEC rate may be underestimated.",
+            "DEC-Getriebespiel ließ sich nicht freiräumen. Die DEC-Rate ist evtl. zu klein gemessen.",
+        )
+        .to_string(),
+        CalRemark::HighDeclination { dec_deg } => l10n!(
+            "Calibrated at Dec {dec_deg:+.0}°: RA is measured less accurately this close to the pole. Near Dec 0° is better.",
+            "Bei Dec {dec_deg:+.0}° kalibriert: so nah am Pol wird RA ungenauer gemessen. Nahe Dec 0° ist besser.",
+            dec_deg = dec_deg,
+        ),
     }
 }
 
@@ -228,8 +272,10 @@ impl ArgusApp {
         self.show_calibration_position(ui);
         ui.add_space(6.0);
         self.wizard.show(ui, self.looping, self.mount_state.connected);
+        self.show_calibration_quality(ui);
         self.show_calibration_options(ui);
         self.show_guiding_assistant(ui);
+        self.show_polar_alignment(ui);
     }
 
     /// Kalibrier-Position: aktuelle Lage mit Ampel, Ziel, Schwenk-Optionen und Empfehlung.
@@ -244,11 +290,12 @@ impl ArgusApp {
                         Some((ha, dec, q)) => {
                             let (col, txt) = quality_chip(q);
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(if is_de() {
-                                    format!("Aktuell: Stundenwinkel {}, Dec {dec:+.1}°", ha_text(ha))
-                                } else {
-                                    format!("Current: hour angle {}, Dec {dec:+.1}°", ha_text(ha))
-                                });
+                                ui.label(l10n!(
+                                    "Current: hour angle {}, Dec {dec:+.1}°",
+                                    "Aktuell: Stundenwinkel {}, Dec {dec:+.1}°",
+                                    ha_text(ha),
+                                    dec = dec,
+                                ));
                                 ui.colored_label(col, txt);
                             });
                         }
@@ -272,30 +319,56 @@ impl ArgusApp {
                                     .suffix("°"),
                             )
                             .changed();
-                        ui.label(t("hour angle", "Stundenwinkel"));
-                        let mut ha_min = g.cal_target_ha_h * 60.0;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut ha_min)
-                                    .range(-180.0..=180.0)
-                                    .speed(1.0)
-                                    .suffix(" min"),
-                            )
-                            .on_hover_text(t(
-                                "Negative = east of the meridian, positive = west.",
-                                "Negativ = östlich des Meridians, positiv = westlich.",
-                            ))
-                            .changed()
-                        {
-                            g.cal_target_ha_h = ha_min / 60.0;
-                            changed = true;
+                        if g.cal_target_side_auto {
+                            ui.label(t("distance from the meridian", "Abstand zum Meridian"));
+                            let mut ha_min = g.cal_target_ha_h.abs() * 60.0;
+                            if ui
+                                .add(egui::DragValue::new(&mut ha_min).range(0.0..=180.0).speed(1.0).suffix(" min"))
+                                .on_hover_text(t(
+                                    "On the side of the meridian the telescope points to right now.",
+                                    "Auf der Seite des Meridians, auf die das Teleskop gerade zeigt.",
+                                ))
+                                .changed()
+                            {
+                                g.cal_target_ha_h = -ha_min / 60.0;
+                                changed = true;
+                            }
+                        } else {
+                            ui.label(t("hour angle", "Stundenwinkel"));
+                            let mut ha_min = g.cal_target_ha_h * 60.0;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut ha_min)
+                                        .range(-180.0..=180.0)
+                                        .speed(1.0)
+                                        .suffix(" min"),
+                                )
+                                .on_hover_text(t(
+                                    "Negative = east of the meridian, positive = west.",
+                                    "Negativ = östlich des Meridians, positiv = westlich.",
+                                ))
+                                .changed()
+                            {
+                                g.cal_target_ha_h = ha_min / 60.0;
+                                changed = true;
+                            }
                         }
                         if ui.small_button(t("Default", "Standard")).clicked() {
                             g.cal_target_dec_deg = 0.0;
                             g.cal_target_ha_h = crate::control::cal_position::DEFAULT_TARGET_HA_H;
+                            g.cal_target_side_auto = true;
                             changed = true;
                         }
                     });
+                    changed |= ui
+                        .checkbox(
+                            &mut g.cal_target_side_auto,
+                            t(
+                                "Choose the side of the meridian automatically (the one the telescope points to, no meridian flip)",
+                                "Seite des Meridians automatisch wählen (die, auf die das Teleskop zeigt, kein Meridian-Flip)",
+                            ),
+                        )
+                        .changed();
 
                     changed |= ui
                         .checkbox(
@@ -342,7 +415,18 @@ impl ArgusApp {
                         }
                         let (ra, dec) = self.calibration_target();
                         if self.mount_state.connected {
-                            ui.small(format!("→ RA {ra:.2} h, Dec {dec:+.1}°"));
+                            let side = if self.calibration_target_ha_h() < 0.0 {
+                                t("east of the meridian", "östlich des Meridians")
+                            } else {
+                                t("west of the meridian", "westlich des Meridians")
+                            };
+                            ui.small(format!("→ RA {ra:.2} h, Dec {dec:+.1}°, {side}"));
+                            if self.calibration_slew_flips() {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(235, 120, 110),
+                                    t("⚠ meridian flip", "⚠ Meridian-Flip"),
+                                );
+                            }
                         }
                     });
 
@@ -370,10 +454,10 @@ impl ArgusApp {
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     ui.weak(t(
-                        "Recommended: Dec between -20° and +20° and within about 1.5 h of the meridian, slightly east of it so no meridian flip happens during calibration.\n\
+                        "Recommended: Dec between -20° and +20° and within about 1.5 h of the meridian, on the side the telescope points to (like PHD2), so the mount does not flip on the way and no flip happens during calibration.\n\
                          Why: near the celestial equator a RA pulse moves the star furthest and both axes separate cleanly. Argus then scales the calibration with cos(Dec) to any target.\n\
                          The target must be above the horizon and free of obstacles. Check cables, dew shield and pier clearance.",
-                        "Empfehlung: Dec zwischen -20° und +20° und höchstens etwa 1,5 h vom Meridian, leicht östlich davon, damit während der Kalibrierung kein Meridian-Flip kommt.\n\
+                        "Empfehlung: Dec zwischen -20° und +20° und höchstens etwa 1,5 h vom Meridian, auf der Seite, auf die das Teleskop zeigt (wie PHD2), damit die Montierung auf dem Weg nicht flippt und während der Kalibrierung kein Flip kommt.\n\
                          Warum: Nahe dem Himmelsäquator bewegt ein RA-Puls den Stern am weitesten, und beide Achsen trennen sich sauber. Argus rechnet die Kalibrierung danach über cos(Dec) auf jedes Ziel um.\n\
                          Das Ziel muss über dem Horizont liegen und frei von Hindernissen sein. Kabel, Taukappe und Abstand zum Pier prüfen.",
                     ));

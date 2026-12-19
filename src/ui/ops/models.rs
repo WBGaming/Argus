@@ -1,7 +1,7 @@
 //! Modell-Hilfen: V3-Optik-Spezialisierung (Finetune) und Neuladen des aktiven Modells.
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::vision::model_manager::ModelManager;
 use crate::vision::v3_finetune::{V3OpticsSpec, find_cached_specialized};
 
@@ -91,19 +91,22 @@ impl ArgusApp {
             let _ = self.model_mgr.scan_models();
             self.cfg.model.active_id = cached_id.clone();
             self.reload_active_model();
-            self.status_line = if is_de() {
-                format!("✨ V3 Flash aus Cache geladen: {cached_id}")
-            } else {
-                format!("✨ V3 Flash loaded from cache: {cached_id}")
-            };
+            self.status_line = l10n!(
+                "✨ V3 Flash loaded from cache: {cached_id}",
+                "✨ V3 Flash aus Cache geladen: {cached_id}",
+                cached_id = cached_id,
+            );
             return;
         }
         let orig_id = self.cfg.model.active_id.clone();
-        self.status_line = if is_de() {
-            format!("✨ V3 Flash {arch} wird auf {:.0}mm / {:.1}µm ({}) spezialisiert...", spec.focal_length_mm, spec.pixel_size_um, spec.telescope)
-        } else {
-            format!("✨ Specializing V3 Flash {arch} for {:.0}mm / {:.1}µm ({})...", spec.focal_length_mm, spec.pixel_size_um, spec.telescope)
-        };
+        self.status_line = l10n!(
+            "✨ Specializing V3 Flash {arch} for {:.0}mm / {:.1}µm ({})...",
+            "✨ V3 Flash {arch} wird auf {:.0}mm / {:.1}µm ({}) spezialisiert...",
+            spec.focal_length_mm,
+            spec.pixel_size_um,
+            spec.telescope,
+            arch = arch,
+        );
         self.v3_finetune
             .start_jobs("models".into(), vec![(orig_id, arch.to_string(), spec)]);
     }
@@ -120,11 +123,11 @@ impl ArgusApp {
                 let _ = self.model_mgr.scan_models();
                 self.cfg.model.active_id = spec_id.clone();
                 self.reload_active_model();
-                self.status_line = if is_de() {
-                    format!("✨ V3 Flash spezialisiert & aktiv: {spec_id}")
-                } else {
-                    format!("✨ V3 Flash specialized & active: {spec_id}")
-                };
+                self.status_line = l10n!(
+                    "✨ V3 Flash specialized & active: {spec_id}",
+                    "✨ V3 Flash spezialisiert & aktiv: {spec_id}",
+                    spec_id = spec_id,
+                );
             }
         }
     }
@@ -149,14 +152,15 @@ impl ArgusApp {
             self.cfg.model.worker_instances,
             self.cfg.model.stars_per_instance,
         );
+        self.model_mgr.low_memory = self.cfg.model.low_memory;
         match self.model_mgr.load_by_id(&self.cfg.model.active_id) {
             Ok(()) => match self.model_mgr.run_budget_benchmark(self.cfg.model.max_stars) {
                 Ok(_) => {
-                    self.status_line = if is_de() {
-                        format!("Modell '{}' aktiv", self.cfg.model.active_id)
-                    } else {
-                        format!("Model '{}' active", self.cfg.model.active_id)
-                    };
+                    self.status_line = l10n!(
+                        "Model '{}' active",
+                        "Modell '{}' aktiv",
+                        self.cfg.model.active_id,
+                    );
                     self.save_config();
                 }
                 Err(e) => self.last_error = Some(format!("{}: {e}", t("Benchmark error", "Benchmark-Fehler"))),

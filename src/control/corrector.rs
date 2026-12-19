@@ -87,7 +87,7 @@ impl NeuralCorrector {
         {
             return Ok(());
         }
-        let mut last_err = anyhow!("Kein Stage-3-Corrector in models/ gefunden");
+        let mut last_err = anyhow!("{}", crate::ui::i18n::t("No Stage 3 corrector found in models/", "Kein Stage-3-Corrector in models/ gefunden"));
         for (id, _) in CORRECTOR_VARIANTS {
             match self.load(env, variant_path(id)) {
                 Ok(()) => return Ok(()),
@@ -107,6 +107,8 @@ impl NeuralCorrector {
     }
 
     pub fn load(&mut self, env: &Environment, onnx_path: impl AsRef<Path>) -> Result<()> {
+        let _mem = crate::memstat::Measure::set(crate::memstat::Meter::CorrectorLoad);
+        crate::memstat::reset_meter(crate::memstat::Meter::CorrectorInfer);
         let (actual_path, model_bytes) = crate::cloud::load_model_bytes(onnx_path.as_ref())?;
         let session = Session::builder(env)?
             .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -114,7 +116,7 @@ impl NeuralCorrector {
             .with_intra_threads(1)
             .map_err(|e| anyhow!("{e}"))?
             .commit_from_memory(&model_bytes)
-            .with_context(|| format!("Fehler beim Laden von {}", actual_path.display()))?;
+            .with_context(|| crate::ui::i18n::l10n!("Error loading {}", "Fehler beim Laden von {}", actual_path.display()))?;
 
         self.session = Some(session);
         self.loaded_id = actual_path
@@ -140,6 +142,7 @@ impl NeuralCorrector {
     /// Schiebt den aktuellen Frame in den Ringpuffer und gibt `(korrigiertes_ra, korrigiertes_dec)` zurück.
     /// Solange weniger als 16 Frames vorliegen oder kein Modell geladen ist, werden die Rohwerte durchgereicht.
     pub fn correct(&mut self, inp: CorrectorInput) -> (f64, f64) {
+        let _mem = crate::memstat::Measure::add(crate::memstat::Meter::CorrectorInfer);
         let d_ra = inp.meas_ra - self.prev_meas_ra;
         let d_dec = inp.meas_dec - self.prev_meas_dec;
         self.prev_meas_ra = inp.meas_ra;

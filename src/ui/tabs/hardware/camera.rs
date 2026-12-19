@@ -4,7 +4,7 @@ use crate::hardware::{CameraConnectTarget, CameraProtocol, DiscoveryCmd};
 use crate::hardware::alpaca::CameraCmd;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::choice_combo;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -72,7 +72,7 @@ impl ArgusApp {
                         egui::TextEdit::singleline(&mut self.cfg.hardware.alpaca_url)
                             .desired_width(240.0),
                     );
-                    ui.label("Device #:");
+                    ui.label(t("Device #:", "Gerät #:"));
                     ui.add_enabled(
                         self.cam_info.is_none(),
                         egui::DragValue::new(&mut self.cfg.hardware.camera_device_number)
@@ -224,7 +224,7 @@ impl ArgusApp {
                 } else {
                     self.discovery.zwo_sdk_status.as_str()
                 };
-                let sdk_ok = sdk_txt.contains("geladen") || sdk_txt.contains("loaded");
+                let sdk_ok = self.discovery.zwo_sdk_ok;
                 ui.colored_label(
                     if sdk_ok {
                         egui::Color32::from_rgb(163, 190, 140)
@@ -344,10 +344,12 @@ impl ArgusApp {
                     format!("Scanning {dll_hint}...")
                 } else if sdk_ok {
                     sdk_status.to_string()
-                } else if is_de() {
-                    format!("{dll_hint} nicht gefunden — neben argus.exe oder in drivers/ ablegen (oder N.I.N.A./SharpCap nutzen)")
                 } else {
-                    format!("{dll_hint} not found — place next to argus.exe or in drivers/ (auto-detected from N.I.N.A./SharpCap)")
+                    l10n!(
+                        "{dll_hint} not found — place next to argus.exe or in drivers/ (auto-detected from N.I.N.A./SharpCap)",
+                        "{dll_hint} nicht gefunden — neben argus.exe oder in drivers/ ablegen (oder N.I.N.A./SharpCap nutzen)",
+                        dll_hint = dll_hint,
+                    )
                 };
                 ui.colored_label(
                     if sdk_ok {
@@ -431,11 +433,11 @@ impl ArgusApp {
                                     }
                                 });
                         } else {
-                            ui.small(if is_de() {
-                                format!("Keine {vendor} USB-Kamera erkannt (Index):")
-                            } else {
-                                format!("No {vendor} USB camera detected (index):")
-                            });
+                            ui.small(l10n!(
+                                "No {vendor} USB camera detected (index):",
+                                "Keine {vendor} USB-Kamera erkannt (Index):",
+                                vendor = vendor,
+                            ));
                             ui.add(
                                 egui::DragValue::new(&mut self.cfg.hardware.zwo_camera_index)
                                     .range(0..=7),
@@ -499,7 +501,7 @@ impl ArgusApp {
             });
 
         ui.horizontal(|ui| {
-            ui.label("Binning:");
+            ui.label(t("Binning:", "Binning:"));
             let prev_bin = self.cfg.hardware.camera_binning;
             for &b in &available_bins {
                 ui.selectable_value(
@@ -549,15 +551,15 @@ impl ArgusApp {
                             .as_ref()
                             .map(|i| i.name.as_str())
                             .unwrap_or("Camera");
-                        self.cam_param_warning = Some(if is_de() {
-                            format!(
-                                "Gain {requested} nicht unterstützt von {cam_name} (nur {lo}–{hi}) — auf {clamped} begrenzt."
-                            )
-                        } else {
-                            format!(
-                                "Gain {requested} not supported by {cam_name} (only {lo}–{hi}) — clamped to {clamped}."
-                            )
-                        });
+                        self.cam_param_warning = Some(l10n!(
+                            "Gain {requested} not supported by {cam_name} (only {lo}–{hi}) — clamped to {clamped}.",
+                            "Gain {requested} nicht unterstützt von {cam_name} (nur {lo}–{hi}) — auf {clamped} begrenzt.",
+                            requested = requested,
+                            cam_name = cam_name,
+                            lo = lo,
+                            hi = hi,
+                            clamped = clamped,
+                        ));
                         self.gain_input = clamped;
                     } else {
                         self.cam_param_warning = None;
@@ -569,11 +571,12 @@ impl ArgusApp {
                 if gain_out_of_range {
                     ui.colored_label(
                         egui::Color32::from_rgb(235, 190, 90),
-                        if is_de() {
-                            format!("⚠ Unterstützt nur {lo}–{hi}")
-                        } else {
-                            format!("⚠ Supported range: {lo}–{hi}")
-                        },
+                        l10n!(
+                            "⚠ Supported range: {lo}–{hi}",
+                            "⚠ Unterstützt nur {lo}–{hi}",
+                            lo = lo,
+                            hi = hi,
+                        ),
                     );
                 }
             }
@@ -651,11 +654,11 @@ impl ArgusApp {
                             gain: self.cfg.hardware.camera_gain,
                         },
                     };
-                    self.status_line = if is_de() {
-                        format!("Verbinde Kamera ({})...", self.camera_protocol.label())
-                    } else {
-                        format!("Connecting camera ({})...", self.camera_protocol.label())
-                    };
+                    self.status_line = l10n!(
+                        "Connecting camera ({})...",
+                        "Verbinde Kamera ({})...",
+                        self.camera_protocol.label(),
+                    );
                     let _ = self.cam_worker.tx.send(CameraCmd::Connect(target));
                 }
             } else if ui

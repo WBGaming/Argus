@@ -66,7 +66,7 @@ impl ArgusApp {
                         egui::TextEdit::singleline(&mut self.mount_url)
                             .desired_width(240.0),
                     );
-                    ui.label("Device #:");
+                    ui.label(t("Device #:", "Gerät #:"));
                     ui.add_enabled(
                         !self.mount_state.connected,
                         egui::DragValue::new(&mut self.mount_device).range(0..=15),

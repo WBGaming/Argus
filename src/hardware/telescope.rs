@@ -26,6 +26,8 @@ pub struct MountState {
     /// Gemessene/gemeldete Guide-Rate in Bogensekunden/Sekunde (falls vom Treiber unterstützt)
     pub guide_rate_ra_as_s: Option<f64>,
     pub guide_rate_dec_as_s: Option<f64>,
+    /// Geografische Breite des Standorts (°, Nord positiv), falls der Treiber sie meldet
+    pub site_latitude_deg: Option<f64>,
 }
 
 impl Default for MountState {
@@ -45,6 +47,7 @@ impl Default for MountState {
             is_pulse_guiding: false,
             guide_rate_ra_as_s: None,
             guide_rate_dec_as_s: None,
+            site_latitude_deg: None,
         }
     }
 }
@@ -93,11 +96,12 @@ fn parse_host_port(url: &str) -> (String, u16) {
 
 fn alpaca_req(host: &str, port: u16, method: &str, path: &str, body: &str) -> Result<Value> {
     let mut stream = TcpStream::connect((host, port)).with_context(|| {
-        if crate::ui::i18n::is_de() {
-            format!("Alpaca-Verbindung zu {host}:{port} fehlgeschlagen")
-        } else {
-            format!("Alpaca connection to {host}:{port} failed")
-        }
+        crate::ui::i18n::l10n!(
+            "Alpaca connection to {host}:{port} failed",
+            "Alpaca-Verbindung zu {host}:{port} fehlgeschlagen",
+            host = host,
+            port = port,
+        )
     })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -205,10 +209,16 @@ impl MountBackend for AlpacaMount {
         .map(|deg_s| deg_s.abs() * 3600.0)
         .filter(|v| *v > 0.1 && *v < 60.0);
 
+        let site_lat = alpaca_req(&self.host, self.port, "GET", &format!("{base}/sitelatitude"), "")
+            .ok()
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.abs() <= 90.0);
+
         let mut st = MountState {
             connected: true,
             name,
             driver_label: format!("Alpaca #{} @ {}", self.device, self.url_display),
+            site_latitude_deg: site_lat,
             can_pulse_guide: can_pg,
             guide_rate_ra_as_s: gr_ra,
             guide_rate_dec_as_s: gr_dec,
@@ -503,7 +513,8 @@ impl MountWorker {
                                 if let Err(e) = b.set_tracking(on) {
                                     let _ = ev_tx.send(MountEvent::Error(crate::ui::i18n::l10n!(
                                         "Tracking error: {e:#}",
-                                        "Tracking-Fehler: {e:#}"
+                                        "Tracking-Fehler: {e:#}",
+                                        e = e,
                                     )));
                                 }
                             }
@@ -513,7 +524,8 @@ impl MountWorker {
                                 if let Err(e) = b.abort_slew() {
                                     let _ = ev_tx.send(MountEvent::Error(crate::ui::i18n::l10n!(
                                         "Abort slew error: {e:#}",
-                                        "Abort-Slew-Fehler: {e:#}"
+                                        "Abort-Slew-Fehler: {e:#}",
+                                        e = e,
                                     )));
                                 }
                             }

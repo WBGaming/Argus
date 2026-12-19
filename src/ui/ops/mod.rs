@@ -7,6 +7,7 @@ mod hardware;
 mod models;
 mod reconnect;
 mod mount_profile;
+mod profiles;
 mod training;
 
 pub(in crate::ui) use darks::{DarkDecision, DarkPrompt, dark_choice_label};

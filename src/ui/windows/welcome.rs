@@ -377,8 +377,8 @@ impl ArgusApp {
                         match step.extra {
                             StepExtra::LanguagePicker => {
                                 ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    for l in [UiLanguage::En, UiLanguage::De] {
+                                ui.horizontal_wrapped(|ui| {
+                                    for l in UiLanguage::all() {
                                         let selected = lang == l;
                                         let txt = egui::RichText::new(l.display_name()).size(15.0);
                                         let btn = egui::Button::new(if selected {

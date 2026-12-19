@@ -6,7 +6,7 @@ use crate::hardware::MountProtocol;
 use crate::hardware::telescope::MountCmd;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use std::time::{Duration, Instant};
 
 /// Längste Schwenkdauer, danach gilt der Schwenk als gescheitert.
@@ -67,12 +67,33 @@ impl ArgusApp {
         }
     }
 
+    /// Seite des Meridians, auf die das Teleskop zeigt (-1 Ost, +1 West); `None` ohne Montierung.
+    pub(in crate::ui) fn current_pointing_side(&self) -> Option<f64> {
+        self.cal_position_status()
+            .map(|(ha, _, _)| cal_position::pointing_side(self.mount_state.side_of_pier, ha))
+    }
+
+    /// Stundenwinkel des Ziels (h): bei automatischer Seitenwahl auf der Seite, auf die das
+    /// Teleskop gerade zeigt, sonst wie eingestellt.
+    pub(in crate::ui) fn calibration_target_ha_h(&self) -> f64 {
+        let g = &self.cfg.guiding;
+        match self.current_pointing_side() {
+            Some(side) if g.cal_target_side_auto => cal_position::target_ha_on_side(g.cal_target_ha_h, side),
+            _ => g.cal_target_ha_h,
+        }
+    }
+
+    /// Führt der Schwenk zum Ziel über den Meridian (nur bei manueller Seitenwahl möglich)?
+    pub(in crate::ui) fn calibration_slew_flips(&self) -> bool {
+        self.current_pointing_side()
+            .is_some_and(|side| cal_position::crosses_meridian(side, self.calibration_target_ha_h()))
+    }
+
     /// Zielkoordinaten der Kalibrier-Position (RA h, Dec °) zur aktuellen Sternzeit.
     pub(in crate::ui) fn calibration_target(&self) -> (f64, f64) {
-        let g = &self.cfg.guiding;
         (
-            cal_position::target_ra_h(self.mount_state.sidereal_time_h, g.cal_target_ha_h),
-            g.cal_target_dec_deg.clamp(-85.0, 85.0),
+            cal_position::target_ra_h(self.mount_state.sidereal_time_h, self.calibration_target_ha_h()),
+            self.cfg.guiding.cal_target_dec_deg.clamp(-85.0, 85.0),
         )
     }
 
@@ -88,11 +109,12 @@ impl ArgusApp {
         }
         let target = self.calibration_target();
         self.send_slew(target);
-        self.status_line = if is_de() {
-            format!("Fahre zur Kalibrier-Position (RA {:.2} h, Dec {:+.1}°)...", target.0, target.1)
-        } else {
-            format!("Slewing to calibration position (RA {:.2} h, Dec {:+.1}°)...", target.0, target.1)
-        };
+        self.status_line = l10n!(
+            "Slewing to calibration position (RA {:.2} h, Dec {:+.1}°)...",
+            "Schwenke zur Kalibrier-Position (RA {:.2} h, Dec {:+.1}°)...",
+            target.0,
+            target.1,
+        );
     }
 
     /// "Kalibrierung starten": je nach Position und Einstellung erst schwenken (ggf. mit
@@ -100,6 +122,7 @@ impl ArgusApp {
     /// Assistent starten; die Mini-Ansicht zeigt ab jetzt dessen Spur.
     pub(in crate::ui) fn start_wizard_calibration(&mut self) {
         self.cal_view_last = None;
+        self.wizard.cal_target_px = self.cfg.guiding.cal_target_px;
         self.wizard.start();
     }
 
@@ -144,15 +167,22 @@ impl ArgusApp {
             return_after: self.cfg.guiding.cal_return_after,
         });
         let msg = format!(
-            "Calibration slew to RA {:.2} h, Dec {:+.1} deg (from RA {:.2} h, Dec {:+.1} deg)",
-            target.0, target.1, origin.0, origin.1
+            "Calibration slew to RA {:.2} h, Dec {:+.1} deg, hour angle {:+.0} min{} (from RA {:.2} h, Dec {:+.1} deg, pier side {})",
+            target.0,
+            target.1,
+            self.calibration_target_ha_h() * 60.0,
+            if self.calibration_slew_flips() { ", crosses the meridian" } else { "" },
+            origin.0,
+            origin.1,
+            self.mount_state.side_of_pier
         );
         append_session_log("CAL", &msg);
-        self.status_line = if is_de() {
-            format!("Schwenke zur Kalibrier-Position (RA {:.2} h, Dec {:+.1}°)...", target.0, target.1)
-        } else {
-            format!("Slewing to calibration position (RA {:.2} h, Dec {:+.1}°)...", target.0, target.1)
-        };
+        self.status_line = l10n!(
+            "Slewing to calibration position (RA {:.2} h, Dec {:+.1}°)...",
+            "Schwenke zur Kalibrier-Position (RA {:.2} h, Dec {:+.1}°)...",
+            target.0,
+            target.1,
+        );
     }
 
     /// Ablauf abbrechen; ein laufender Schwenk wird gestoppt.

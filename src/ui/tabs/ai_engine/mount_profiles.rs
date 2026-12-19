@@ -2,7 +2,7 @@
 
 use crate::control::ppec::MountProfile;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -13,17 +13,11 @@ impl ArgusApp {
         ));
         ui.checkbox(
             &mut self.hotpixel_clean_enabled,
-            if is_de() {
-                format!(
-                    "Statischer Hotpixel-Filter ({} Pixel)",
-                    self.wizard.report.hot_pixels.len()
-                )
-            } else {
-                format!(
-                    "Static hot-pixel filter ({} pixels)",
-                    self.wizard.report.hot_pixels.len()
-                )
-            },
+            l10n!(
+                "Static hot-pixel filter ({} pixels)",
+                "Statischer Hotpixel-Filter ({} Pixel)",
+                self.wizard.report.hot_pixels.len(),
+            ),
         );
         let auto_was = self.cfg.hardware.auto_mount_profile;
         ui.checkbox(
@@ -95,11 +89,11 @@ impl ArgusApp {
                             self.wizard.report.hot_pixels = prof.hot_pixels;
                             self.hotpixel_clean_enabled = true;
                         }
-                        self.status_line = if is_de() {
-                            format!("Profil '{}' geladen", prof.name)
-                        } else {
-                            format!("Profile '{}' loaded", prof.name)
-                        };
+                        self.status_line = l10n!(
+                            "Profile '{}' loaded",
+                            "Profil '{}' geladen",
+                            prof.name,
+                        );
                         self.last_error = None;
                     }
                     Err(e) => {

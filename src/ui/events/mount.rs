@@ -5,7 +5,7 @@ use crate::hardware::rotator::{RotatorEvent, RotatorState};
 use crate::hardware::telescope::MountEvent;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use std::time::Instant;
 
 impl ArgusApp {
@@ -80,11 +80,11 @@ impl ArgusApp {
                         };
                         if need_sidereal && (self.guiding_before_slew || self.looping) {
                             self.sidereal_relock_active = true;
-                            self.status_line = if is_de() {
-                                format!("Schwenk fertig (Pier {pier_str}) — Sidereal Phase-Re-Lock gestartet...")
-                            } else {
-                                format!("Slew finished (Pier {pier_str}) — Sidereal Phase Re-Lock started...")
-                            };
+                            self.status_line = l10n!(
+                                "Slew finished (Pier {pier_str}) — Sidereal Phase Re-Lock started...",
+                                "Schwenk fertig (Pier {pier_str}) — Sidereal Phase-Re-Lock gestartet...",
+                                pier_str = pier_str,
+                            );
                         } else {
                             self.sidereal_relock_active = false;
                             let suffix = if self.ppec.is_relocking() {
@@ -92,11 +92,14 @@ impl ArgusApp {
                             } else {
                                 ""
                             };
-                            self.status_line = if is_de() {
-                                format!("Schwenk fertig: RA {:.2}h, Dec {:+.1}°, Pier {pier_str}{suffix}", st.ra_hours, st.dec_deg)
-                            } else {
-                                format!("Slew finished: RA {:.2}h, Dec {:+.1}°, Pier {pier_str}{suffix}", st.ra_hours, st.dec_deg)
-                            };
+                            self.status_line = l10n!(
+                                "Slew finished: RA {:.2}h, Dec {:+.1}°, Pier {pier_str}{suffix}",
+                                "Schwenk fertig: RA {:.2}h, Dec {:+.1}°, Pier {pier_str}{suffix}",
+                                st.ra_hours,
+                                st.dec_deg,
+                                pier_str = pier_str,
+                                suffix = suffix,
+                            );
                         }
                     }
                     self.was_slewing = st.slewing;

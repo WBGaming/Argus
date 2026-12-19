@@ -3,7 +3,7 @@
 
 use crate::cloud::dataset::{self, DATASET_DIR};
 use crate::ui::{ActiveTab, ArgusApp};
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui::{self, Color32, RichText};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -266,23 +266,14 @@ impl ArgusApp {
             let hours = (dataset::unix_ms_now().saturating_sub(rec.started_ms) as f64 / 3.6e6).max(1e-6);
             ui.colored_label(
                 REC_RED,
-                if is_de() {
-                    format!(
-                        "● Aufnahme läuft: {} Bilder, {} Sterne, {:.0} MB ({:.0} MB/h)",
-                        rec.frames_total,
-                        rec.patches_total,
-                        mb(rec.bytes_total),
-                        mb(rec.bytes_total) / hours
-                    )
-                } else {
-                    format!(
-                        "● Recording: {} frames, {} stars, {:.0} MB ({:.0} MB/h)",
-                        rec.frames_total,
-                        rec.patches_total,
-                        mb(rec.bytes_total),
-                        mb(rec.bytes_total) / hours
-                    )
-                },
+                l10n!(
+                    "● Recording: {} frames, {} stars, {:.0} MB ({:.0} MB/h)",
+                    "● Aufnahme läuft: {} Bilder, {} Sterne, {:.0} MB ({:.0} MB/h)",
+                    rec.frames_total,
+                    rec.patches_total,
+                    mb(rec.bytes_total),
+                    mb(rec.bytes_total) / hours,
+                ),
             );
             let s = &rec.last_seeing;
             let seeing_txt = match (s.fwhm_arcsec, s.fwhm_px) {
@@ -317,21 +308,13 @@ impl ArgusApp {
         ui.add_space(6.0);
         let p = &self.training_pending;
         if p.frames > 0 {
-            ui.label(if is_de() {
-                format!(
-                    "Bereit zum Hochladen: {} Bilder in {} Teil(en), {:.0} MB",
-                    p.frames,
-                    p.parts.len(),
-                    mb(p.bytes)
-                )
-            } else {
-                format!(
-                    "Ready to upload: {} frames in {} part(s), {:.0} MB",
-                    p.frames,
-                    p.parts.len(),
-                    mb(p.bytes)
-                )
-            });
+            ui.label(l10n!(
+                "Ready to upload: {} frames in {} part(s), {:.0} MB",
+                "Bereit zum Hochladen: {} Bilder in {} Teil(en), {:.0} MB",
+                p.frames,
+                p.parts.len(),
+                mb(p.bytes),
+            ));
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!uploading, egui::Button::new(t("📤 Upload now", "📤 Jetzt hochladen")))
@@ -359,11 +342,11 @@ impl ArgusApp {
             ui.add(egui::ProgressBar::new(progress).show_percentage().animate(true));
         }
         ui.label(
-            RichText::new(if is_de() {
-                format!("Speicherort: {}", Path::new(DATASET_DIR).display())
-            } else {
-                format!("Location: {}", Path::new(DATASET_DIR).display())
-            })
+            RichText::new(l10n!(
+                "Location: {}",
+                "Speicherort: {}",
+                Path::new(DATASET_DIR).display(),
+            ))
             .small()
             .color(MUTED),
         );
@@ -415,21 +398,13 @@ impl ArgusApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .default_width(440.0)
             .show(ctx, |ui| {
-                ui.label(if is_de() {
-                    format!(
-                        "Auf der Platte liegen {} Bilder ({:.0} MB) aus {} Sitzung(en) im Datensammel-Modus. Möchtest du sie jetzt hochladen und Argus beim Lernen helfen?",
-                        p.frames,
-                        mb(p.bytes),
-                        p.sessions
-                    )
-                } else {
-                    format!(
-                        "There are {} frames ({:.0} MB) from {} training data session(s) on disk. Would you like to upload them now and help Argus learn?",
-                        p.frames,
-                        mb(p.bytes),
-                        p.sessions
-                    )
-                });
+                ui.label(l10n!(
+                    "There are {} frames ({:.0} MB) from {} training data session(s) on disk. Would you like to upload them now and help Argus learn?",
+                    "Auf der Platte liegen {} Bilder ({:.0} MB) aus {} Sitzung(en) im Datensammel-Modus. Möchtest du sie jetzt hochladen und Argus beim Lernen helfen?",
+                    p.frames,
+                    mb(p.bytes),
+                    p.sessions,
+                ));
                 ui.label(
                     RichText::new(t(
                         "Sent to upload.argusguiding.com in parts of under 25 MB. Uploaded parts are deleted locally. If you choose later, Argus asks again at the next start.",

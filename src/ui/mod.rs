@@ -9,6 +9,9 @@ pub mod wizard;
 
 mod events;
 mod helpers;
+#[cfg(test)]
+mod i18n_catalog_tests;
+mod memory_view;
 mod ops;
 mod panels;
 mod profiler;
@@ -17,12 +20,12 @@ mod tabs;
 mod windows;
 
 use crate::calibration::darks::SensorDarkCalibrator;
-use crate::calibration::mount_cal::{CALIBRATION_FILE, StoredCalibration};
+use crate::calibration::mount_cal::StoredCalibration;
 use crate::cloud::dataset::{DATASET_DIR, DatasetRecorder, PendingSummary};
 use crate::cloud::{CloudHubState, TrainingCollector, spawn_fetch_manifest};
 use crate::config::AppConfig;
 use crate::control::assistant::{AssistantReport, GuidingAssistant};
-use crate::control::calib_check::CalIssue;
+use crate::control::calib_check::{CalIssue, CalQuality};
 use crate::control::calib_health::CalibHealthMonitor;
 use crate::control::corrector::{NeuralCorrector, TemporalMode};
 use crate::control::focal_check::FocalCheck;
@@ -41,7 +44,7 @@ use crate::hardware::{
 use crate::orchestrator::fusion::{GuideMeasurement, StarOrchestrator};
 use crate::ui::eye_icon::ArgusEyeController;
 use crate::ui::graphs::GuidingGraphPanel;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::viewport::LiveViewport;
 use crate::ui::windows::{TourAnchor, WelcomeTour};
 use crate::ui::wizard::{CalibMatrix, CalibrationWizard};
@@ -106,6 +109,12 @@ pub struct ArgusApp {
     focal_warning: Option<FocalCheck>,
     /// Befunde der Plausibilitätsprüfung der letzten Kalibrierung
     calib_issues: Vec<CalIssue>,
+    /// Bewertung der letzten Kalibrierung dieser Sitzung (Assistent oder beim Guiden)
+    calib_quality: Option<CalQuality>,
+    /// Assistent lief im letzten Bild (Statuszeile folgt ihm bis einschließlich zum Ende)
+    wizard_was_running: bool,
+    /// Graustufen-Logo des Startbildschirms (einmal gerastert)
+    start_logo: Option<egui::TextureHandle>,
     /// Zuletzt gespeicherte Kalibrierung (calibration.toml), Vergleich für die nächste
     stored_calibration: Option<StoredCalibration>,
     /// Kennung der verbundenen Montierung (Treiberart + Name) für ihr automatisches Profil
@@ -117,6 +126,11 @@ pub struct ArgusApp {
     /// Laufende Messung des Guiding Assistant (Pulsausgabe pausiert) und letztes Ergebnis
     assistant: Option<GuidingAssistant>,
     assistant_report: Option<AssistantReport>,
+    /// Polausrichtung per Drift: laufende Messung (DEC-Pulse ruhen) und fertige Messungen
+    polar_run: Option<tabs::PolarRun>,
+    polar_measurements: Vec<crate::control::polar_drift::DriftMeasurement>,
+    /// Südhalbkugel, falls die Montierung keinen Breitengrad meldet
+    polar_south_manual: bool,
     auto_pier_flip: bool,
 
     // Hardware-Protokolle & Multi-Protokoll-Erkennung (Alpaca, ASCOM COM, INDI, ST-4)
@@ -194,6 +208,27 @@ pub struct ArgusApp {
     last_readout_ms: f32,
     /// Laufzeit-Profiling für den Performance-Tab
     profiler: profiler::Profiler,
+    /// Speicherverlauf für den Performance-Tab
+    mem_monitor: memory_view::MemoryMonitor,
+    /// Ergebnis von "Alle Varianten messen" (ONNX-Instanzen)
+    instance_sweep: Vec<crate::vision::model_manager::InstanceOption>,
+    /// Laufender Instanz-Vergleich im Hintergrund
+    instance_sweep_job: Option<std::sync::Arc<std::sync::Mutex<crate::vision::model_manager::SweepProgress>>>,
+    /// Sternzahl, mit der der letzte Vergleich gemessen wurde
+    instance_sweep_stars: usize,
+    /// Automatisches Speichern: Stand der zuletzt geschriebenen config.toml und Zeit der letzten Prüfung
+    config_saved_toml: String,
+    config_autosave_at: Instant,
+    /// Profilwechsel läuft: Argus startet neu, config.toml enthält schon das neue Profil und
+    /// darf nicht mehr überschrieben werden.
+    profile_restart_pending: bool,
+    /// PHD2-Schnittstelle weckt die Oberfläche (einmalig mit dem egui-Kontext verbunden)
+    nina_waker_set: bool,
+    profile_list: Vec<crate::profiles::ProfileEntry>,
+    profile_new_name: String,
+    profile_new_from_current: bool,
+    profile_rename: Option<(String, String)>,
+    profile_delete_confirm: Option<String>,
     /// Dauer des letzten `process_frame` (ms), für die Aufteilung im Profiler
     prof_process_ms: f32,
     active_tab: ActiveTab,
@@ -265,6 +300,8 @@ pub struct ArgusApp {
     training_cap_reached: bool,
     training_pending: PendingSummary,
     show_training_prompt: bool,
+    /// Nachfrage nach einem Absturz der letzten Sitzung
+    crash_dialog: Option<windows::CrashDialog>,
     training_pending_at: Instant,
     training_delete_armed: bool,
     /// Optik während der Aufnahme geändert: neuer Setup-Schlüssel + Zeitpunkt (Entprellung vor neuer Sitzung)
@@ -281,8 +318,10 @@ impl ArgusApp {
         let mut last_error = None;
 
         let mut model_mgr =
-            ModelManager::new("models").expect("Konnte ONNX-Runtime nicht initialisieren");
+            ModelManager::new("models").expect("Could not initialize the ONNX Runtime");
+        crate::memstat::startup_mark(crate::memstat::StartupStep::OnnxRuntime);
         model_mgr.set_parallelism(cfg.model.worker_instances, cfg.model.stars_per_instance);
+        model_mgr.low_memory = cfg.model.low_memory;
 
         // Konfiguriertes Modell laden; ältere Generation (V4.5) wird auf den lokal vorhandenen
         // Nachfolger gleicher Größe (V4.6) angehoben, fehlende Modelle fallen auf das beste vorhandene zurück.
@@ -305,11 +344,11 @@ impl ArgusApp {
                 if let Err(e) = model_mgr.run_budget_benchmark(cfg.model.max_stars) {
                     last_error = Some(format!("{}: {e}", t("Benchmark error", "Benchmark-Fehler")));
                 } else {
-                    status_line = if is_de() {
-                        format!("Modell '{}' bereit", cfg.model.active_id)
-                    } else {
-                        format!("Model '{}' ready", cfg.model.active_id)
-                    };
+                    status_line = l10n!(
+                        "Model '{}' ready",
+                        "Modell '{}' bereit",
+                        cfg.model.active_id,
+                    );
                 }
             }
             Err(e) => {
@@ -358,7 +397,34 @@ impl ArgusApp {
 
         // Gespeicherte Kalibrierung: immer als Vergleich laden, als aktive Kalibrierung nur auf
         // Wunsch und nur, wenn Brennweite, Pixelgröße und Binning noch passen
-        let stored_calibration = StoredCalibration::load(CALIBRATION_FILE);
+        let data_dir = std::path::Path::new(".");
+        let profile_before = cfg.active_profile.clone();
+        match crate::profiles::ensure_active(data_dir, &mut cfg) {
+            Ok(Some(m)) => {
+                helpers::append_session_log(
+                    "PROFILE",
+                    &format!(
+                        "Created equipment profile '{}' from the existing settings (calibration moved: {}, darks moved: {})",
+                        m.id, m.moved_calibration, m.moved_darks
+                    ),
+                );
+                for w in &m.warnings {
+                    helpers::append_session_log("WARN", &format!("Profile migration: {w}"));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => helpers::append_session_log("WARN", &format!("Equipment profiles: {e:#}")),
+        }
+        if cfg.active_profile != profile_before
+            && let Err(e) = cfg.save("config.toml")
+        {
+            // Kalibrierung und Darks liegen schon im Profil; ohne Eintrag fände Argus es beim
+            // nächsten Start trotzdem wieder (erstes vorhandenes Profil)
+            helpers::append_session_log("WARN", &format!("config.toml: {e:#}"));
+        }
+        let profile_list = crate::profiles::list(data_dir);
+        let stored_calibration =
+            StoredCalibration::load(crate::profiles::active_calibration_path(data_dir, &cfg.active_profile));
         let mut calib_matrix = CalibMatrix::default();
         if cfg.guiding.restore_calibration
             && let Some(s) = stored_calibration.as_ref()
@@ -426,7 +492,8 @@ impl ArgusApp {
             indi_port: cfg.hardware.indi_port,
         });
 
-        Self {
+        let config_saved_toml = toml::to_string_pretty(&cfg).unwrap_or_default();
+        let app = Self {
             cfg,
             model_mgr,
             orchestrator,
@@ -446,12 +513,18 @@ impl ArgusApp {
             uncal_dialog_open: false,
             focal_warning: None,
             calib_issues: Vec::new(),
+            calib_quality: None,
+            wizard_was_running: false,
+            start_logo: None,
             stored_calibration,
             mount_profile_key: None,
             mount_profile_loaded: None,
             mount_profile_note: String::new(),
             assistant: None,
             assistant_report: None,
+            polar_run: None,
+            polar_measurements: Vec::new(),
+            polar_south_manual: false,
             auto_pier_flip: true,
             camera_protocol,
             mount_protocol,
@@ -508,6 +581,19 @@ impl ArgusApp {
             last_frame_id: 0,
             last_readout_ms: 0.0,
             profiler: profiler::Profiler::default(),
+            mem_monitor: memory_view::MemoryMonitor::default(),
+            instance_sweep: Vec::new(),
+            instance_sweep_job: None,
+            instance_sweep_stars: 0,
+            config_saved_toml,
+            config_autosave_at: Instant::now(),
+            profile_restart_pending: false,
+            nina_waker_set: false,
+            profile_list,
+            profile_new_name: String::new(),
+            profile_new_from_current: true,
+            profile_rename: None,
+            profile_delete_confirm: None,
             prof_process_ms: 0.0,
             active_tab: if open_cloud_tab {
                 ActiveTab::Cloud
@@ -564,13 +650,16 @@ impl ArgusApp {
             training_disk_base: 0,
             training_cap_reached: false,
             show_training_prompt: training_pending.frames > 0 && !show_welcome,
+            crash_dialog: crate::crash_guard::startup_report().map(windows::CrashDialog::new),
             training_pending,
             training_pending_at: Instant::now(),
             training_delete_armed: false,
             training_setup_pending: None,
             last_guide_meas: None,
             cam_frames_dropped_logged: 0,
-        }
+        };
+        app.publish_profiles_to_nina();
+        app
     }
 
     /// Läuft gerade ein Manifest-Abruf, Modell-Download oder Trainingsdaten-Upload?
@@ -595,11 +684,27 @@ impl eframe::App for ArgusApp {
     /// hier alles, was ohne sichtbares Fenster weiterlaufen muss: Bilder abholen, guiden,
     /// N.I.N.A.-Befehle beantworten, Datensammlung.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.mem_monitor.tick();
         self.poll_discovery_events();
         self.poll_mount_events();
         self.poll_rotator_events();
+        if !self.nina_waker_set {
+            let c = ctx.clone();
+            self.nina_bridge.set_waker(move || c.request_repaint());
+            self.nina_waker_set = true;
+        }
         self.poll_nina_commands(ctx);
         self.poll_camera_events(ctx);
+        // Guiding beendet (egal aus welchem Tab oder per N.I.N.A.): laufende Messungen von
+        // Guiding Assistant und Polausrichtung auswerten, statt sie beim nächsten Start zu verwerfen
+        if !self.orchestrator.active {
+            if self.assistant.is_some() {
+                self.finish_assistant();
+            }
+            if self.polar_run.is_some() {
+                self.finish_polar_run();
+            }
+        }
         self.poll_v3_finetune();
         self.check_hardware_watchdogs();
         self.poll_auto_reconnect();
@@ -634,9 +739,30 @@ impl eframe::App for ArgusApp {
         let ctx = ui.ctx().clone();
         let t_ui = Instant::now();
 
+        // Während der Kalibrierung zeigt die Statuszeile die aktuelle Phase des Assistenten,
+        // statt auf einer älteren Meldung (z. B. "Montierung beruhigt sich") stehen zu bleiben
+        let wizard_running = self.wizard.is_running();
+        if (wizard_running || self.wizard_was_running) && self.status_line != self.wizard.status_msg {
+            self.status_line = self.wizard.status_msg.clone();
+        }
+        self.wizard_was_running = wizard_running;
+
         if self.wizard.apply_requested {
             self.wizard.apply_requested = false;
             self.apply_wizard_results();
+        }
+        if self.wizard.guide_requested {
+            self.wizard.guide_requested = false;
+            self.active_tab = ActiveTab::LiveViewport;
+            let can_start = self.looping
+                && !self.orchestrator.active
+                && !self.mount_state.slewing
+                && self.model_mgr.is_loaded()
+                && self.calib_matrix.valid
+                && !self.detected_stars.is_empty();
+            if can_start {
+                self.start_guiding_session();
+            }
         }
         if self.wizard.start_requested {
             self.wizard.start_requested = false;
@@ -718,12 +844,14 @@ impl eframe::App for ArgusApp {
         self.show_dark_dialogs(&ctx);
         self.show_uncalibrated_dialog(&ctx);
         self.show_cal_slew_dialog(&ctx);
+        self.show_crash_dialog(&ctx);
 
         // Datensammel-Modus: Rückfrage Hochladen / Später / Löschen
         self.show_training_prompt_window(&ctx);
 
         // Willkommens-Tour als oberste Ebene (abgedunkelter Hintergrund + Erklär-Karte)
         self.show_welcome_tour(&ctx);
+        self.autosave_config();
         self.profiler
             .note_ui_ms(t_ui.elapsed().as_secs_f32() * 1000.0);
     }
@@ -735,6 +863,9 @@ impl eframe::App for ArgusApp {
         }
         self.phd2_logger.end_session();
         self.auto_save_mount_profile();
-        self.save_config();
+        if !self.profile_restart_pending {
+            self.save_config();
+        }
+        crate::crash_guard::mark_clean_exit();
     }
 }

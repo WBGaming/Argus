@@ -529,13 +529,27 @@ pub fn swap_executable(current: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Startet die (neue) Programmdatei; sie wartet, bis dieser Prozess beendet ist.
+/// Startet die (neue) Programmdatei; sie wartet, bis dieser Prozess beendet ist. Auch für den
+/// Neustart nach einem Profilwechsel.
 pub fn restart_into_new_version() -> Result<()> {
-    let exe = std::env::current_exe()?;
+    // AppImage: current_exe liegt im eingehängten Abbild, das mit diesem Prozess verschwindet
+    let exe = match std::env::var_os("APPIMAGE") {
+        Some(p) if cfg!(target_os = "linux") && !p.is_empty() => std::path::PathBuf::from(p),
+        _ => std::env::current_exe()?,
+    };
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("--wait-pid").arg(std::process::id().to_string());
-    if let Some(dir) = exe.parent() {
-        cmd.current_dir(dir);
+    // Im Datenordner bleiben (das Arbeitsverzeichnis nach init_data_dir). Der Programmordner wäre
+    // im Entwickler-Repo ein anderer Datenordner; für Nutzer bestimmt init_data_dir ihn ohnehin neu.
+    match std::env::current_dir() {
+        Ok(dir) => {
+            cmd.current_dir(dir);
+        }
+        Err(_) => {
+            if let Some(dir) = exe.parent() {
+                cmd.current_dir(dir);
+            }
+        }
     }
     cmd.spawn().context("cannot start the new version")?;
     Ok(())
@@ -577,10 +591,20 @@ fn wait_for_process_exit(pid: u32, timeout_ms: u32) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn wait_for_process_exit(pid: u32, timeout_ms: u32) {
+    // Neustart nach einem Profilwechsel: warten, bis /proc/<pid> verschwindet
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let start = std::time::Instant::now();
+    while proc.exists() && start.elapsed() < Duration::from_millis(u64::from(timeout_ms)) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn wait_for_process_exit(_pid: u32, timeout_ms: u32) {
-    // Kein Selbst-Update außerhalb von Windows; nur kurz warten, falls doch aufgerufen.
-    std::thread::sleep(Duration::from_millis(u64::from(timeout_ms.min(2000))));
+    // Ohne /proc: kurz warten, bis die alte Instanz Konfiguration und Port freigegeben hat
+    std::thread::sleep(Duration::from_millis(u64::from(timeout_ms.min(3000))));
 }
 
 #[cfg(test)]

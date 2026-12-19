@@ -3,11 +3,11 @@
 //! Kalibrierungs-Überwachung ruhen so lange.
 
 use crate::control::calib_check::CalibSummary;
-use crate::control::quick_cal::{CalTrailPoint, QuickCal, QuickCalFailure, QuickCalStep};
+use crate::control::quick_cal::{cal_target_for_stars, CalTrailPoint, QuickCal, QuickCalFailure, QuickCalStep};
 use crate::ui::ArgusApp;
 use crate::ui::tabs::CalViewSnapshot;
 use crate::ui::helpers::{append_session_log, dec_rate_from_calibration};
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::wizard::CalibMatrix;
 
 impl ArgusApp {
@@ -16,7 +16,13 @@ impl ArgusApp {
         if self.calib_matrix.valid || self.quick_cal.is_some() {
             return;
         }
-        self.quick_cal = Some(QuickCal::new(self.wizard.cal_pulse_ms.clamp(100, 1600)));
+        // Wenige Sterne: Messrauschen größer, also längere Strecke
+        let stars = self.orchestrator.slots.iter().filter(|s| !s.banned).count();
+        let target_px = cal_target_for_stars(self.cfg.guiding.cal_target_px, stars);
+        self.quick_cal = Some(QuickCal::new(
+            self.wizard.cal_pulse_ms.clamp(100, 1600),
+            target_px * self.plate_scale(),
+        ));
         // Mini-Ansicht: Startposition des Hauptsterns
         self.quick_cal_center = self
             .orchestrator
@@ -69,25 +75,35 @@ impl ArgusApp {
                         None => format!("QuickCal {pct:.0}%"),
                     },
                 );
-                self.status_line = match (clearing, is_de()) {
-                    (Some((n, max)), true) => {
-                        format!("Kalibrierung beim Guiden: DEC-Getriebespiel freiräumen (Nord {n}/max. {max})")
-                    }
-                    (Some((n, max)), false) => {
-                        format!("Calibrating while guiding: clearing DEC backlash (North {n}/max. {max})")
-                    }
-                    (None, true) => format!("Kalibrierung beim Guiden: {pct:.0} %"),
-                    (None, false) => format!("Calibrating while guiding: {pct:.0} %"),
+                self.status_line = match clearing {
+                    Some((n, max)) => l10n!(
+                        "Calibrating while guiding: clearing DEC backlash (North {n}/max. {max})",
+                        "Kalibrierung beim Guiden: DEC-Getriebespiel freiräumen (Nord {n}/max. {max})",
+                        n = n,
+                        max = max
+                    ),
+                    None => l10n!(
+                        "Calibrating while guiding: {pct:.0} %",
+                        "Kalibrierung beim Guiden: {pct:.0} %",
+                        pct = pct
+                    ),
                 };
             }
             QuickCalStep::Wait => {}
             QuickCalStep::Restarted { pulse_ms } => {
                 append_session_log("CAL", &format!("QuickCal: too little motion, retry with {pulse_ms} ms pulses"));
-                self.status_line = if is_de() {
-                    format!("Zu wenig Bewegung, Kalibrierung neu mit {pulse_ms} ms Pulsen...")
-                } else {
-                    format!("Too little motion, recalibrating with {pulse_ms} ms pulses...")
-                };
+                // Neu ab der aktuellen Position des Hauptsterns
+                self.quick_cal_center = self
+                    .orchestrator
+                    .slots
+                    .iter()
+                    .find(|s| !s.banned)
+                    .map(|s| (s.pred_x, s.pred_y));
+                self.status_line = l10n!(
+                    "Too little motion, recalibrating with {pulse_ms} ms pulses...",
+                    "Zu wenig Bewegung, Kalibrierung neu mit {pulse_ms} ms Pulsen...",
+                    pulse_ms = pulse_ms,
+                );
             }
             QuickCalStep::Done(r) => {
                 let ps = self.plate_scale().max(0.01);
@@ -101,6 +117,7 @@ impl ArgusApp {
                     self.cal_view_last = Some(CalViewSnapshot {
                         center,
                         trail,
+                        target_px: (qc.target_as() / ps) as f32,
                         axes: Some((scale(r.east_unit, r.ra_dist_as), scale(r.north_unit, r.dec_dist_as))),
                     });
                 }
@@ -126,18 +143,15 @@ impl ArgusApp {
                     r.dec_clear_ms
                 );
                 append_session_log(if r.dec_clear_ok { "CAL" } else { "WARN" }, &msg);
-                self.status_line = if is_de() {
-                    format!(
-                        "✅ Beim Guiden kalibriert: Winkel {:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s",
-                        r.angle_deg, r.ra_as_per_s, r.dec_as_per_s
-                    )
-                } else {
-                    format!(
-                        "✅ Calibrated while guiding: angle {:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s",
-                        r.angle_deg, r.ra_as_per_s, r.dec_as_per_s
-                    )
-                };
-                self.finish_calibration(CalibSummary {
+                self.status_line = l10n!(
+                    "✅ Calibrated while guiding: angle {:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s",
+                    "✅ Beim Guiden kalibriert: Winkel {:.1}° | RA {:.2}\"/s | DEC {:.2}\"/s",
+                    r.angle_deg,
+                    r.ra_as_per_s,
+                    r.dec_as_per_s,
+                );
+                self.finish_calibration(
+                    CalibSummary {
                     east_unit: r.east_unit,
                     north_unit: r.north_unit,
                     ra_rate_as_s: r.ra_as_per_s,
@@ -146,7 +160,9 @@ impl ArgusApp {
                     dec_dist_px: r.dec_dist_as / ps,
                     dec_deg: self.mount_state.connected.then_some(self.mount_state.dec_deg),
                     pier_side: self.mount_state.side_of_pier,
-                });
+                    },
+                    r.dec_clear_ok,
+                );
             }
             QuickCalStep::Failed(f) => {
                 self.quick_cal = None;
@@ -177,11 +193,11 @@ impl ArgusApp {
                 self.orchestrator.stop();
                 self.phd2_logger.end_session();
                 self.reset_temporal_state();
-                self.status_line = if is_de() {
-                    format!("⚠ Guiding gestoppt: Kalibrierung fehlgeschlagen, {reason}. Bitte den Assistenten nutzen.")
-                } else {
-                    format!("⚠ Guiding stopped: calibration failed, {reason}. Please use the Wizard.")
-                };
+                self.status_line = l10n!(
+                    "⚠ Guiding stopped: calibration failed, {reason}. Please use the Wizard.",
+                    "⚠ Guiding gestoppt: Kalibrierung fehlgeschlagen, {reason}. Bitte den Assistenten nutzen.",
+                    reason = reason,
+                );
                 self.last_error = Some(self.status_line.clone());
             }
         }

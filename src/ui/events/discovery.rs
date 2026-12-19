@@ -2,7 +2,7 @@
 
 use crate::hardware::DiscoveryEvent;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::l10n;
 
 impl ArgusApp {
     pub(in crate::ui) fn poll_discovery_events(&mut self) {
@@ -58,18 +58,18 @@ impl ArgusApp {
                 } => {
                     if device_type.eq_ignore_ascii_case("Camera") {
                         self.cfg.hardware.ascom_camera_prog_id = prog_id.clone();
-                        self.status_line = if is_de() {
-                            format!("ASCOM Kamera gewählt: {prog_id}")
-                        } else {
-                            format!("ASCOM camera selected: {prog_id}")
-                        };
+                        self.status_line = l10n!(
+                            "ASCOM camera selected: {prog_id}",
+                            "ASCOM Kamera gewählt: {prog_id}",
+                            prog_id = prog_id,
+                        );
                     } else {
                         self.cfg.hardware.ascom_mount_prog_id = prog_id.clone();
-                        self.status_line = if is_de() {
-                            format!("ASCOM Montierung gewählt: {prog_id}")
-                        } else {
-                            format!("ASCOM mount selected: {prog_id}")
-                        };
+                        self.status_line = l10n!(
+                            "ASCOM mount selected: {prog_id}",
+                            "ASCOM Montierung gewählt: {prog_id}",
+                            prog_id = prog_id,
+                        );
                     }
                     self.save_config();
                 }

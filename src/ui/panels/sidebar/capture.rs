@@ -3,7 +3,7 @@
 use crate::hardware::alpaca::CameraCmd;
 use crate::hardware::telescope::MountCmd;
 use crate::ui::{ActiveTab, ArgusApp};
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 use std::time::Instant;
 
@@ -60,7 +60,7 @@ impl ArgusApp {
             let btn_txt = if self.orchestrator.active {
                 t("■ Stop Guiding", "■ Guiding stoppen")
             } else {
-                t("▶ Start Guiding (Lock)", "▶ Guiding starten (Lock)")
+                t("▶ Start Guiding", "▶ Guiding starten")
             };
             if ui
                 .add(egui::Button::new(btn_txt).min_size(egui::vec2(250.0, 28.0)))
@@ -154,11 +154,11 @@ impl ArgusApp {
                 );
                 let dark_cnt = self.usable_dark_exposures().len();
                 ui.small(if dark_cnt >= 2 {
-                    if is_de() {
-                        format!("Dunkelbild-Raster aktiv ({dark_cnt} Stufen)")
-                    } else {
-                        format!("Dark Library Snap active ({dark_cnt} tiers)")
-                    }
+                    l10n!(
+                        "Dark Library Snap active ({dark_cnt} tiers)",
+                        "Dunkelbild-Raster aktiv ({dark_cnt} Stufen)",
+                        dark_cnt = dark_cnt,
+                    )
                 } else {
                     t(
                         "Standard tiers (0.2–5.0s; Dark Library optional)",
@@ -206,11 +206,12 @@ impl ArgusApp {
             let cs = t0.elapsed().as_secs_f64();
             ui.colored_label(
                 egui::Color32::from_rgb(235, 203, 139),
-                if is_de() {
-                    format!("☁ Wolken-Überbrückung aktiv ({:.0}s | {} Pulse)", cs, self.cloud_coasting_pulses)
-                } else {
-                    format!("☁ Cloud coasting active ({:.0}s | {} pulses)", cs, self.cloud_coasting_pulses)
-                },
+                l10n!(
+                    "☁ Cloud coasting active ({:.0}s | {} pulses)",
+                    "☁ Wolken-Überbrückung aktiv ({:.0}s | {} Pulse)",
+                    cs,
+                    self.cloud_coasting_pulses,
+                ),
             );
         }
         if let Some(ref st) = self.settling {
@@ -241,7 +242,7 @@ impl ArgusApp {
         };
         let mut g = self.gain_input.clamp(lo, hi);
         let resp = ui
-            .add(egui::Slider::new(&mut g, lo..=hi).text("Gain"))
+            .add(egui::Slider::new(&mut g, lo..=hi).text(t("Gain", "Gain")))
             .on_hover_text(t(
                 "Camera gain, applied live. Darks are gain-specific: after a large change, capture a matching dark library.",
                 "Kamera-Gain, wirkt live. Darks gelten pro Gain: nach größerer Änderung passende Dark-Library aufnehmen.",

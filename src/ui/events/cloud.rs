@@ -1,7 +1,7 @@
 //! Status des Cloud-Hubs (Manifest, Modell-Download, Trainings-Upload) abfragen.
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::l10n;
 use crate::ui::ops::resolve_model_id;
 
 impl ArgusApp {
@@ -33,11 +33,11 @@ impl ArgusApp {
             if self.model_mgr.load_by_id(&id).is_ok() {
                 self.cfg.model.active_id = id.clone();
                 let _ = self.model_mgr.run_budget_benchmark(self.cfg.model.max_stars);
-                self.status_line = if is_de() {
-                    format!("☁ Modell '{id}' aus Argus-CDN geladen")
-                } else {
-                    format!("☁ Model '{id}' loaded from Argus CDN")
-                };
+                self.status_line = l10n!(
+                    "☁ Model '{id}' loaded from Argus CDN",
+                    "☁ Modell '{id}' aus Argus-CDN geladen",
+                    id = id,
+                );
                 self.last_error = None;
                 self.save_config();
             }

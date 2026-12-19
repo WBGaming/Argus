@@ -2,7 +2,7 @@
 
 use crate::control::ppec::PostSlewPeMode;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -40,40 +40,33 @@ impl ArgusApp {
                 self.ppec.reset();
             }
         });
-        ui.label(if is_de() {
-            format!(
-                "Puffer: {:.1}/{:.0} Min. | Verfeinerungen: {} | 120-Bin PEC: {} | Signatur: {}",
-                self.ppec.buffer_span_minutes(),
-                self.ppec.bg_window_minutes,
-                self.ppec.refinement_count(),
-                if self.ppec.empirical_ready() { "AKTIV" } else { "sammelt" },
-                if self.ppec.has_mount_signature() { "GESPEICHERT" } else { "noch offen" }
-            )
+        let pec_state = if self.ppec.empirical_ready() {
+            t("ACTIVE", "AKTIV")
         } else {
-            format!(
-                "Buffer: {:.1}/{:.0} min | Refinements: {} | 120-Bin PEC: {} | Signature: {}",
-                self.ppec.buffer_span_minutes(),
-                self.ppec.bg_window_minutes,
-                self.ppec.refinement_count(),
-                if self.ppec.empirical_ready() { "ACTIVE" } else { "collecting" },
-                if self.ppec.has_mount_signature() { "SAVED" } else { "pending" }
-            )
-        });
+            t("collecting", "sammelt")
+        };
+        let signature_state = if self.ppec.has_mount_signature() {
+            t("SAVED", "GESPEICHERT")
+        } else {
+            t("pending", "noch offen")
+        };
+        ui.label(l10n!(
+            "Buffer: {:.1}/{:.0} min | Refinements: {} | 120-Bin PEC: {} | Signature: {}",
+            "Puffer: {:.1}/{:.0} Min. | Verfeinerungen: {} | 120-Bin PEC: {} | Signatur: {}",
+            self.ppec.buffer_span_minutes(),
+            self.ppec.bg_window_minutes,
+            self.ppec.refinement_count(),
+            pec_state,
+            signature_state
+        ));
         if self.ppec.refinement_count() > 0 {
             // Signal/Rausch-Verhältnis der letzten Spektralanalyse (gilt ab 2.4 schnell bzw. 2.0 langsam als echt)
-            ui.small(if is_de() {
-                format!(
-                    "Signal/Rauschen der Perioden: schnell {:.1} (zuverlässig ab 2,4) | langsam {:.1} (ab 2,0)",
-                    self.ppec.fast_snr(),
-                    self.ppec.slow_snr()
-                )
-            } else {
-                format!(
-                    "Period signal-to-noise: fast {:.1} (reliable from 2.4) | slow {:.1} (from 2.0)",
-                    self.ppec.fast_snr(),
-                    self.ppec.slow_snr()
-                )
-            });
+            ui.small(l10n!(
+                "Period signal-to-noise: fast {:.1} (reliable from 2.4) | slow {:.1} (from 2.0)",
+                "Signal/Rauschen der Perioden: schnell {:.1} (zuverlässig ab 2,4) | langsam {:.1} (ab 2,0)",
+                self.ppec.fast_snr(),
+                self.ppec.slow_snr(),
+            ));
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {

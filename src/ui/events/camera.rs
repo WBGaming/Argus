@@ -6,7 +6,7 @@ use crate::hardware::alpaca::{CameraCmd, CameraEvent};
 use crate::hardware::bayer_luma_inplace;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::ops::FramePrep;
 use crate::ui::profiler::Stage;
 use crate::vision::detector::detect_stars;
@@ -33,7 +33,7 @@ impl ArgusApp {
             append_session_log(
                 "WARN",
                 &format!(
-                    "{} Kamera-Bilder verworfen (Oberfläche kam nicht hinterher), insgesamt {dropped}.",
+                    "{} camera frames dropped (UI could not keep up), {dropped} in total.",
                     dropped - self.cam_frames_dropped_logged
                 ),
             );
@@ -54,23 +54,15 @@ impl ArgusApp {
                             .iter()
                             .map(|b| format!("{b}×{b}"))
                             .collect();
-                        warnings.push(if is_de() {
-                            format!(
-                                "Bin {requested_bin}×{requested_bin} wird von {} nicht unterstützt (unterstützt: {}) — auf {}×{} gesetzt.",
-                                info.name,
-                                bins_txt.join(", "),
-                                info.bin_x,
-                                info.bin_y
-                            )
-                        } else {
-                            format!(
-                                "Bin {requested_bin}×{requested_bin} is not supported by {} (supported: {}) — reset to {}×{}.",
-                                info.name,
-                                bins_txt.join(", "),
-                                info.bin_x,
-                                info.bin_y
-                            )
-                        });
+                        warnings.push(l10n!(
+                            "Bin {requested_bin}×{requested_bin} is not supported by {} (supported: {}) — reset to {}×{}.",
+                            "Bin {requested_bin}×{requested_bin} wird von {} nicht unterstützt (unterstützt: {}) — auf {}×{} gesetzt.",
+                            info.name,
+                            bins_txt.join(", "),
+                            info.bin_x,
+                            info.bin_y,
+                            requested_bin = requested_bin,
+                        ));
                         self.cfg.hardware.camera_binning = info.bin_x;
                     }
                     if let (Some(req_g), Some(lo), Some(hi)) =
@@ -78,17 +70,15 @@ impl ArgusApp {
                     {
                         if req_g < lo || req_g > hi {
                             let eff_g = info.gain.unwrap_or_else(|| req_g.clamp(lo, hi));
-                            warnings.push(if is_de() {
-                                format!(
-                                    "Gain {req_g} außerhalb des Bereichs von {} (unterstützt: {lo}–{hi}) — auf {eff_g} begrenzt.",
-                                    info.name
-                                )
-                            } else {
-                                format!(
-                                    "Gain {req_g} is outside {}'s supported range ({lo}–{hi}) — clamped to {eff_g}.",
-                                    info.name
-                                )
-                            });
+                            warnings.push(l10n!(
+                                "Gain {req_g} is outside {}'s supported range ({lo}–{hi}) — clamped to {eff_g}.",
+                                "Gain {req_g} außerhalb des Bereichs von {} (unterstützt: {lo}–{hi}) — auf {eff_g} begrenzt.",
+                                info.name,
+                                req_g = req_g,
+                                lo = lo,
+                                hi = hi,
+                                eff_g = eff_g,
+                            ));
                         }
                     }
                     self.cam_param_warning = if warnings.is_empty() {
@@ -124,17 +114,14 @@ impl ArgusApp {
                         self.cfg.hardware.camera_gain = Some(g);
                     }
                     self.dark_checked_key = None;
-                    self.status_line = if is_de() {
-                        format!(
-                            "Kamera aktualisiert: {}×{} (Bin {}×{})",
-                            info.width, info.height, info.bin_x, info.bin_y
-                        )
-                    } else {
-                        format!(
-                            "Camera updated: {}×{} (Bin {}×{})",
-                            info.width, info.height, info.bin_x, info.bin_y
-                        )
-                    };
+                    self.status_line = l10n!(
+                        "Camera updated: {}×{} (Bin {}×{})",
+                        "Kamera aktualisiert: {}×{} (Bin {}×{})",
+                        info.width,
+                        info.height,
+                        info.bin_x,
+                        info.bin_y,
+                    );
                     self.cam_info = Some(info);
                 }
                 CameraEvent::Temperature(temp) => {

@@ -1,11 +1,10 @@
 //! Guiding-Hilfen: Config speichern, Regler-Reset, Auto-Exposure, Sky-Scanner, Pulse-Versand,
 //! Dark-Sync, PHD2-Log-Session, Assistenten-Ergebnisse, Augen-Modus.
 
-use crate::calibration::mount_cal::{CALIBRATION_FILE, StoredCalibration};
+use crate::calibration::mount_cal::StoredCalibration;
 use crate::control::calib_check::{self, CalibSummary};
 use crate::control::focal_check::{FocalAxis, check_focal_length};
 use crate::control::guidelog::GuideLogHeader;
-use crate::control::quick_cal::CalDir;
 use crate::hardware::alpaca::CameraCmd;
 use crate::hardware::telescope::MountCmd;
 use crate::hardware::{CameraFrame, MountProtocol};
@@ -14,17 +13,55 @@ use crate::ui::helpers::{
     append_session_log, dec_rate_from_calibration, format_clock_hms, format_pulse_dir,
     select_auto_exposure_step,
 };
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::star_tracking::{CometPhase, SkyObjectTrack, fit_linear_velocity_2d};
 use crate::ui::tabs::calibration::cal_issue_text;
 use crate::ui::wizard::WizardPhase;
-use crate::ui::{ActiveTab, ArgusApp, PulseLogEntry};
+use crate::ui::{ArgusApp, PulseLogEntry};
 use crate::vision::detector::{DetectedStar, detect_stars};
 use std::collections::VecDeque;
 use std::time::Instant;
 
 impl ArgusApp {
+    /// Speichert config.toml sofort (und merkt sich den Stand für das automatische Speichern).
     pub(in crate::ui) fn save_config(&mut self) {
+        if self.profile_restart_pending {
+            return;
+        }
+        self.sync_config_from_state();
+        self.write_config();
+    }
+
+    /// Prüft höchstens einmal pro Sekunde, ob sich Einstellungen geändert haben, und speichert
+    /// dann. So gehen Änderungen auch bei einem Absturz oder hartem Ausschalten nicht verloren.
+    pub(in crate::ui) fn autosave_config(&mut self) {
+        if self.profile_restart_pending || self.config_autosave_at.elapsed() < std::time::Duration::from_secs(1) {
+            return;
+        }
+        self.config_autosave_at = Instant::now();
+        self.sync_config_from_state();
+        if toml::to_string_pretty(&self.cfg).is_ok_and(|s| s != self.config_saved_toml) {
+            self.write_config();
+        }
+    }
+
+    fn write_config(&mut self) {
+        match self.cfg.save("config.toml") {
+            Ok(written) => {
+                self.config_saved_toml = written;
+                self.write_active_profile();
+            }
+            Err(e) => {
+                self.last_error = Some(format!(
+                    "config.toml {}: {e}",
+                    t("save error", "Speicherfehler")
+                ))
+            }
+        }
+    }
+
+    /// Überträgt Werte, die nicht direkt in `cfg` bearbeitet werden, in die Konfiguration.
+    fn sync_config_from_state(&mut self) {
         self.cfg.hardware.camera_driver = self.camera_protocol.as_str().into();
         self.cfg.hardware.mount_driver = self.mount_protocol.as_str().into();
         self.cfg.hardware.rotator_driver = self.rotator_protocol.as_str().into();
@@ -51,12 +88,6 @@ impl ArgusApp {
         g.dec_algorithm = p.dec_algorithm;
         g.backlash_mode = p.backlash_mode;
         g.innovation_gate = p.innovation_gate;
-        if let Err(e) = self.cfg.save("config.toml") {
-            self.last_error = Some(format!(
-                "config.toml {}: {e}",
-                t("save error", "Speicherfehler")
-            ));
-        }
     }
 
     pub(in crate::ui) fn reset_temporal_state(&mut self) {
@@ -87,6 +118,7 @@ impl ArgusApp {
         self.graph_panel.clear();
         self.reset_temporal_state();
         self.assistant = None;
+        self.polar_run = None;
         let mut combined = self.manual_preferred_stars.clone();
         for s in &self.detected_stars {
             if !combined.iter().any(|m| (m.x - s.x).hypot(m.y - s.y) < 12.0) {
@@ -167,17 +199,15 @@ impl ArgusApp {
             } else {
                 "Standard"
             };
-            self.status_line = if is_de() {
-                format!(
-                    "⚡ Auto-Belichtung: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})",
-                    prev, next_s, med_stars, med_snr
-                )
-            } else {
-                format!(
-                    "⚡ Auto-Exposure: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})",
-                    prev, next_s, med_stars, med_snr
-                )
-            };
+            self.status_line = l10n!(
+                "⚡ Auto-Exposure: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})",
+                "⚡ Auto-Belichtung: {:.2}s → {:.2}s ({}★, SNR {:.1}, {tag})",
+                prev,
+                next_s,
+                med_stars,
+                med_snr,
+                tag = tag,
+            );
         }
     }
 
@@ -356,9 +386,12 @@ impl ArgusApp {
                     if !tr.announced {
                         tr.announced = true;
                         let spd_as_m = spd_px_s * ps * 60.0;
-                        newly_found_msg = Some(format!(
-                            "△ Bewegtes Objekt entdeckt bei ({:.0}, {:.0}) — {:.1}\"/min! Anklicken zum Tracken.",
-                            tr.x, tr.y, spd_as_m
+                        newly_found_msg = Some(l10n!(
+                            "△ Moving object detected at ({:.0}, {:.0}), {:.1}\"/min. Click to track.",
+                            "△ Bewegtes Objekt entdeckt bei ({:.0}, {:.0}), {:.1}\"/min. Anklicken zum Tracken.",
+                            tr.x,
+                            tr.y,
+                            spd_as_m,
                         ));
                     }
                 } else if field_is_shaking || shift_px < 0.45 {
@@ -536,51 +569,36 @@ impl ArgusApp {
         self.hotpixel_clean_enabled = true;
         self.save_config();
 
-        self.status_line = if is_de() {
-            format!(
-                "Kalibriert: Winkel {:.1}° | Backlash {:.0} ms | {} HP | PPEC {} & {:.0}s",
-                rep.camera_angle_deg,
-                rep.dec_backlash_ms,
-                rep.hot_pixels.len(),
-                if rep.fast_pe_valid {
-                    format!("{:.1}s", rep.fast_pe_period_s)
-                } else {
-                    "aus".into()
-                },
-                rep.slow_pe_period_s
-            )
+        let fast_pe = if rep.fast_pe_valid {
+            format!("{:.1}s", rep.fast_pe_period_s)
         } else {
-            format!(
-                "Calibrated: Angle {:.1}° | Backlash {:.0} ms | {} HP | PPEC {} & {:.0}s",
-                rep.camera_angle_deg,
-                rep.dec_backlash_ms,
-                rep.hot_pixels.len(),
-                if rep.fast_pe_valid {
-                    format!("{:.1}s", rep.fast_pe_period_s)
-                } else {
-                    "off".into()
-                },
-                rep.slow_pe_period_s
-            )
+            t("off", "aus").to_string()
         };
-        let total_s = (CalDir::East.pulses() as f64 * self.wizard.cal_pulse_ms as f64) / 1000.0;
+        self.status_line = l10n!(
+            "Calibrated: Angle {:.1}° | Backlash {:.0} ms | {} HP | PPEC {} & {:.0}s",
+            "Kalibriert: Winkel {:.1}° | Backlash {:.0} ms | {} HP | PPEC {} & {:.0}s",
+            rep.camera_angle_deg,
+            rep.dec_backlash_ms,
+            rep.hot_pixels.len(),
+            fast_pe,
+            rep.slow_pe_period_s
+        );
         let summary = CalibSummary {
             east_unit: rep.matrix.east_unit,
             north_unit: rep.matrix.north_unit,
             ra_rate_as_s: rep.measured_guide_rate_as_s,
             dec_rate_as_s: rep.cal_dec_px_per_s * self.plate_scale(),
-            ra_dist_px: rep.cal_ra_px_per_s * total_s,
-            dec_dist_px: rep.cal_dec_px_per_s * total_s,
+            ra_dist_px: rep.cal_ra_dist_px,
+            dec_dist_px: rep.cal_dec_dist_px,
             dec_deg: self.mount_state.connected.then_some(rep.matrix.cal_dec_deg),
             pier_side: rep.matrix.cal_pier_side,
         };
-        self.finish_calibration(summary);
-        self.active_tab = ActiveTab::LiveViewport;
+        self.finish_calibration(summary, rep.dec_clear_ok);
     }
 
     /// Nach jeder Kalibrierung (Assistent oder QuickCal): gegen die gespeicherte prüfen, Befunde
     /// melden und die neue als calibration.toml speichern.
-    pub(in crate::ui) fn finish_calibration(&mut self, cur: CalibSummary) {
+    pub(in crate::ui) fn finish_calibration(&mut self, cur: CalibSummary, dec_backlash_cleared: bool) {
         let (focal, pixel, bin) = (
             self.cfg.optics.focal_length_mm,
             self.cfg.optics.pixel_size_um,
@@ -603,6 +621,15 @@ impl ArgusApp {
         for issue in &self.calib_issues {
             append_session_log("WARN", &cal_issue_text(issue));
         }
+        let quality = calib_check::assess(&cur, &self.calib_issues, dec_backlash_cleared);
+        append_session_log(
+            "CAL",
+            &format!(
+                "Calibration quality: {:?} (axes {:.1} deg off perpendicular, RA {:.1} px, DEC {:.1} px)",
+                quality.grade, quality.ortho_err_deg, quality.ra_dist_px, quality.dec_dist_px
+            ),
+        );
+        self.calib_quality = Some(quality);
         if let Some(first) = self.calib_issues.first() {
             self.status_line = format!("⚠ {}", cal_issue_text(first));
         }
@@ -630,7 +657,7 @@ impl ArgusApp {
         if !stored.is_plausible() {
             return;
         }
-        match stored.save(CALIBRATION_FILE) {
+        match stored.save(self.calibration_file()) {
             Ok(()) => self.stored_calibration = Some(stored),
             Err(e) => append_session_log("WARN", &format!("calibration.toml: {e}")),
         }
@@ -694,11 +721,11 @@ impl ArgusApp {
             "INFO",
             &format!("Brennweite übernommen: {old:.0} mm -> {new:.0} mm"),
         );
-        self.status_line = if is_de() {
-            format!("Brennweite auf {new:.0} mm gesetzt. Für exakte PPEC-Werte neu kalibrieren.")
-        } else {
-            format!("Focal length set to {new:.0} mm. Recalibrate for exact PPEC values.")
-        };
+        self.status_line = l10n!(
+            "Focal length set to {new:.0} mm. Recalibrate for exact PPEC values.",
+            "Brennweite auf {new:.0} mm gesetzt. Für exakte PPEC-Werte neu kalibrieren.",
+            new = new,
+        );
     }
 
     /// Bestimmt den aktuellen Live-Zustand des Argus-Auges (Kopfzeile + Windows-Taskleiste).

@@ -7,7 +7,7 @@ use crate::control::ppec::MountProfile;
 use crate::hardware::telescope::MountState;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::{append_session_log, mount_profile_key};
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 
 pub(in crate::ui) const MOUNTS_DIR: &str = "mounts";
 
@@ -40,11 +40,11 @@ impl ArgusApp {
             return;
         }
         let Some(prof) = MountProfile::load_auto(MOUNTS_DIR, &key) else {
-            self.mount_profile_note = if is_de() {
-                format!("Noch kein Profil für '{key}': es wird am Ende der Sitzung angelegt.")
-            } else {
-                format!("No profile for '{key}' yet: it will be created at the end of the session.")
-            };
+            self.mount_profile_note = l10n!(
+                "No profile for '{key}' yet: it will be created at the end of the session.",
+                "Noch kein Profil für '{key}': es wird am Ende der Sitzung angelegt.",
+                key = key,
+            );
             return;
         };
         self.mount_profile_loaded = Some(key.clone());
@@ -57,27 +57,24 @@ impl ArgusApp {
         }
         if prof.dec_backlash_ms > 0.0 {
             self.controller.set_dec_backlash(prof.dec_backlash_ms);
-            parts.push(if is_de() {
-                format!("DEC-Spiel {:.0} ms", prof.dec_backlash_ms)
-            } else {
-                format!("DEC backlash {:.0} ms", prof.dec_backlash_ms)
-            });
+            parts.push(l10n!(
+                "DEC backlash {:.0} ms",
+                "DEC-Spiel {:.0} ms",
+                prof.dec_backlash_ms,
+            ));
         }
         self.mount_profile_note = if parts.is_empty() {
-            if is_de() {
-                format!("Profil '{key}' gefunden, aber nichts übernommen (PPEC hat schon gelernt).")
-            } else {
-                format!("Profile '{key}' found, nothing applied (PPEC has already learned).")
-            }
-        } else if is_de() {
-            format!(
-                "Profil '{key}' geladen: {}. Die Schneckenphase wird beim Guiding-Start gesucht.",
-                parts.join(", ")
+            l10n!(
+                "Profile '{key}' found, nothing applied (PPEC has already learned).",
+                "Profil '{key}' gefunden, aber nichts übernommen (PPEC hat schon gelernt).",
+                key = key,
             )
         } else {
-            format!(
+            l10n!(
                 "Profile '{key}' loaded: {}. The worm phase is searched at guiding start.",
-                parts.join(", ")
+                "Profil '{key}' geladen: {}. Die Schneckenphase wird beim Guiding-Start gesucht.",
+                parts.join(", "),
+                key = key,
             )
         };
         self.status_line = self.mount_profile_note.clone();
@@ -124,11 +121,11 @@ impl ArgusApp {
             Ok(_) => {
                 self.mount_profile_loaded = Some(key.clone());
                 self.available_profiles = MountProfile::list_names(MOUNTS_DIR);
-                self.mount_profile_note = if is_de() {
-                    format!("Profil '{key}' gespeichert.")
-                } else {
-                    format!("Profile '{key}' saved.")
-                };
+                self.mount_profile_note = l10n!(
+                    "Profile '{key}' saved.",
+                    "Profil '{key}' gespeichert.",
+                    key = key,
+                );
                 append_session_log("PROFILE", &format!("Auto mount profile saved: {key}"));
             }
             Err(e) => {

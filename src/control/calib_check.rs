@@ -152,6 +152,93 @@ pub fn pulse_for_distance(
     }
 }
 
+/// Abweichung vom rechten Winkel, bis zu der die Kalibrierung als gut gilt.
+pub const ORTHO_GOOD_DEG: f64 = 5.0;
+/// Strecke pro Achse (Pixel), ab der die Kalibrierung als gut gilt.
+pub const DIST_GOOD_PX: f64 = 8.0;
+
+/// Gesamturteil über eine Kalibrierung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CalGrade {
+    Good,
+    Fair,
+    Poor,
+}
+
+/// Was das Urteil unter "gut" drückt, ohne ein Befund der Prüfung zu sein.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CalRemark {
+    /// Achsen etwas schief, aber unter der Warnschwelle
+    SlightlySkewed { error_deg: f64 },
+    /// Strecke reicht, ist aber knapp
+    ShortishDistance { axis: CalAxis, px: f64 },
+    /// DEC-Getriebespiel ließ sich nicht freiräumen
+    DecBacklashNotCleared,
+    /// Hohe Deklination: RA-Strecke und Ratenvergleich sind weniger aussagekräftig
+    HighDeclination { dec_deg: f64 },
+}
+
+/// Bewertung einer Kalibrierung mit den Kennzahlen, die die Oberfläche zeigt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalQuality {
+    pub grade: CalGrade,
+    /// Abweichung der Achsen vom rechten Winkel (Grad)
+    pub ortho_err_deg: f64,
+    pub ra_dist_px: f64,
+    pub dec_dist_px: f64,
+    pub remarks: Vec<CalRemark>,
+}
+
+/// Bewertet eine Kalibrierung: schlecht bei Befunden, die das Guiding direkt verschlechtern
+/// (zu kurze Strecke, schiefe Achsen, unplausible Raten), brauchbar bei Änderungen gegenüber
+/// der letzten Kalibrierung oder knappen Werten, sonst gut.
+pub fn assess(cur: &CalibSummary, issues: &[CalIssue], dec_backlash_cleared: bool) -> CalQuality {
+    let ortho_err_deg = if finite_dir(cur.east_unit) && finite_dir(cur.north_unit) {
+        (angle_diff(cur.east_unit, cur.north_unit) - 90.0).abs()
+    } else {
+        f64::NAN
+    };
+    let mut remarks = Vec::new();
+    if ortho_err_deg.is_finite() && ortho_err_deg > ORTHO_GOOD_DEG && ortho_err_deg <= ORTHO_TOL_DEG {
+        remarks.push(CalRemark::SlightlySkewed { error_deg: ortho_err_deg });
+    }
+    for (axis, px) in [(CalAxis::Ra, cur.ra_dist_px), (CalAxis::Dec, cur.dec_dist_px)] {
+        if px.is_finite() && (MIN_DIST_PX..DIST_GOOD_PX).contains(&px) {
+            remarks.push(CalRemark::ShortishDistance { axis, px });
+        }
+    }
+    if !dec_backlash_cleared {
+        remarks.push(CalRemark::DecBacklashNotCleared);
+    }
+    if let Some(dec) = cur.dec_deg
+        && dec.abs() > RATE_CHECK_MAX_DEC
+    {
+        remarks.push(CalRemark::HighDeclination { dec_deg: dec });
+    }
+
+    let poor = !ortho_err_deg.is_finite()
+        || issues.iter().any(|i| {
+            matches!(
+                i,
+                CalIssue::ShortDistance { .. } | CalIssue::NotOrthogonal { .. } | CalIssue::RateRatio { .. }
+            )
+        });
+    let grade = if poor {
+        CalGrade::Poor
+    } else if !issues.is_empty() || !remarks.is_empty() {
+        CalGrade::Fair
+    } else {
+        CalGrade::Good
+    };
+    CalQuality {
+        grade,
+        ortho_err_deg,
+        ra_dist_px: cur.ra_dist_px,
+        dec_dist_px: cur.dec_dist_px,
+        remarks,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,5 +320,25 @@ mod tests {
         // Dec 80°: auf cos 60° begrenzt
         assert_eq!(pulse_for_distance(12.0, 4, 1.94, 7.5, 80.0, 100, 3000), 1552);
         assert_eq!(pulse_for_distance(100.0, 4, 5.0, 1.0, 0.0, 100, 3000), 3000);
+    }
+    #[test]
+    fn quality_grades() {
+        let c = good(30.0, 20.0);
+        let q = assess(&c, &check(&c, None), true);
+        assert_eq!(q.grade, CalGrade::Good);
+        assert!(q.ortho_err_deg < 1e-6);
+        // leicht schief und knappe Strecke: brauchbar
+        let mut f = good(30.0, 20.0);
+        f.north_unit = unit(30.0 + 97.0);
+        f.dec_dist_px = 6.0;
+        let q = assess(&f, &check(&f, None), true);
+        assert_eq!(q.grade, CalGrade::Fair);
+        assert_eq!(q.remarks.len(), 2);
+        // Spiel nicht freigeräumt: brauchbar
+        assert_eq!(assess(&c, &[], false).grade, CalGrade::Fair);
+        // zu kurze Strecke: schlecht
+        let mut p = good(30.0, 20.0);
+        p.ra_dist_px = 2.0;
+        assert_eq!(assess(&p, &check(&p, None), true).grade, CalGrade::Poor);
     }
 }

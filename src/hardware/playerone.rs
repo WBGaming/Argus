@@ -234,9 +234,9 @@ fn load_sdk_from(path: &Path) -> Result<PoaSdk> {
             ($name:literal, $ty:ty) => {{
                 let s: libloading::Symbol<'_, $ty> = lib.get($name).with_context(|| {
                     crate::ui::i18n::l10n!(
-                        "Symbol {:?} missing in {}",
-                        "Symbol {:?} fehlt in {}",
-                        $name,
+                        "Symbol '{}' missing in {}",
+                        "Symbol '{}' fehlt in {}",
+                        String::from_utf8_lossy($name).trim_end_matches('\0'),
                         path.display()
                     )
                 })?;
@@ -284,7 +284,8 @@ fn get_sdk() -> Result<Arc<PoaSdk>> {
         }
         Err(crate::ui::i18n::l10n!(
             "PlayerOneCamera.dll / libPlayerOneCamera.so not found ({last_err})",
-            "PlayerOneCamera.dll / libPlayerOneCamera.so nicht gefunden ({last_err})"
+            "PlayerOneCamera.dll / libPlayerOneCamera.so nicht gefunden ({last_err})",
+            last_err = last_err,
         ))
     });
     match cached {
@@ -395,7 +396,11 @@ impl PlayerOneCamera {
         if rc != POA_OK {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "POASetImageSize({eff_w}x{eff_h}, bin={eff_bin}) failed (rc={rc})",
-                "POASetImageSize({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen (rc={rc})"
+                "POASetImageSize({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen (rc={rc})",
+                eff_w = eff_w,
+                eff_h = eff_h,
+                eff_bin = eff_bin,
+                rc = rc,
             )));
         }
         let _ = unsafe { (sdk.set_start_pos)(cid, 0, 0) };
@@ -422,7 +427,9 @@ impl CameraBackend for PlayerOneCamera {
             if rc != POA_OK {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "POAGetCameraProperties({idx}) failed (rc={rc})",
-                    "POAGetCameraProperties({idx}) fehlgeschlagen (rc={rc})"
+                    "POAGetCameraProperties({idx}) fehlgeschlagen (rc={rc})",
+                    idx = idx,
+                    rc = rc,
                 )));
             }
             let rc_open = unsafe { (sdk.open)(p.camera_id) };
@@ -430,7 +437,8 @@ impl CameraBackend for PlayerOneCamera {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "POAOpenCamera({}) failed (rc={rc_open})",
                     "POAOpenCamera({}) fehlgeschlagen (rc={rc_open})",
-                    p.camera_id
+                    p.camera_id,
+                    rc_open = rc_open,
                 )));
             }
             let rc_init = unsafe { (sdk.init)(p.camera_id) };
@@ -439,7 +447,8 @@ impl CameraBackend for PlayerOneCamera {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "POAInitCamera({}) failed (rc={rc_init})",
                     "POAInitCamera({}) fehlgeschlagen (rc={rc_init})",
-                    p.camera_id
+                    p.camera_id,
+                    rc_init = rc_init,
                 )));
             }
             p
@@ -636,7 +645,8 @@ impl CameraBackend for PlayerOneCamera {
             if rc != POA_OK {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "Player One ST-4 guide failed (rc={rc})",
-                    "Player One ST-4 Guide fehlgeschlagen (rc={rc})"
+                    "Player One ST-4 Guide fehlgeschlagen (rc={rc})",
+                    rc = rc,
                 )));
             }
         }
@@ -716,7 +726,9 @@ impl CameraBackend for PlayerOneCamera {
         if rc != POA_OK {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "POASetConfig(GAIN={clamped}) failed (rc={rc})",
-                "POASetConfig(GAIN={clamped}) fehlgeschlagen (rc={rc})"
+                "POASetConfig(GAIN={clamped}) fehlgeschlagen (rc={rc})",
+                clamped = clamped,
+                rc = rc,
             )));
         }
         if let Some(info) = self.info.as_mut() {
@@ -781,14 +793,16 @@ impl CameraBackend for PlayerOneCamera {
             if rc_exp != POA_OK {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "POASetConfig(EXPOSURE) failed (rc={rc_exp})",
-                    "POASetConfig(EXPOSURE) fehlgeschlagen (rc={rc_exp})"
+                    "POASetConfig(EXPOSURE) fehlgeschlagen (rc={rc_exp})",
+                    rc_exp = rc_exp,
                 )));
             }
             let rc_start = unsafe { (sdk.start_exp)(cid, POA_TRUE) };
             if rc_start != POA_OK {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "POAStartExposure failed (rc={rc_start})",
-                    "POAStartExposure fehlgeschlagen (rc={rc_start})"
+                    "POAStartExposure fehlgeschlagen (rc={rc_start})",
+                    rc_start = rc_start,
                 )));
             }
         }
@@ -802,7 +816,8 @@ impl CameraBackend for PlayerOneCamera {
                 if rc != POA_OK {
                     return Err(anyhow!(crate::ui::i18n::l10n!(
                         "POAImageReady failed (rc={rc})",
-                        "POAImageReady fehlgeschlagen (rc={rc})"
+                        "POAImageReady fehlgeschlagen (rc={rc})",
+                        rc = rc,
                     )));
                 }
                 r != POA_FALSE
@@ -829,7 +844,8 @@ impl CameraBackend for PlayerOneCamera {
             if rc != POA_OK {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "POAGetImageData failed (rc={rc})",
-                    "POAGetImageData fehlgeschlagen (rc={rc})"
+                    "POAGetImageData fehlgeschlagen (rc={rc})",
+                    rc = rc,
                 )));
             }
         }

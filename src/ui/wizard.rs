@@ -1,6 +1,16 @@
-use crate::control::quick_cal::{cal_slot, BacklashClear, CalDir, CalSegment, CalTrailPoint, ClearStep};
+use crate::control::quick_cal::{
+    cal_target_for_stars, longer_cal_pulse, BacklashClear, CalDir, CalSchedule, CalSegment, CalTrailPoint,
+    ClearStep, CAL_SHORT_FRACTION,
+};
+
+/// Zielstrecke pro Achse (px), solange die App keine eigene setzt (entspricht `cal_target_px`)
+const DEFAULT_CAL_TARGET_PX: f64 = 12.0;
+/// Längster Kalibrier-Puls beim automatischen Verlängern (ms, Obergrenze des Reglers)
+const CAL_RESTART_MAX_PULSE_MS: u32 = 2000;
+/// Mindestbewegung pro Achse ("), darunter ist die Richtung nicht verlässlich
+const CAL_MIN_AXIS_MOTION_AS: f64 = 2.0;
 use crate::hardware::CameraFrame;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::vision::detector::DetectedStar;
 use eframe::egui;
 use std::collections::HashMap;
@@ -164,6 +174,12 @@ pub struct CalibrationReport {
     pub dec_clear_ok: bool,
     /// Dafür gesendete Pulszeit nach Nord (ms).
     pub dec_clear_ms: f64,
+    /// Zurückgelegte Strecke der Kalibrierung pro Achse (px, RA Ost gegen West verrechnet)
+    pub cal_ra_dist_px: f64,
+    pub cal_dec_dist_px: f64,
+    /// Gesendete Kalibrier-Pulse nach Ost bzw. Nord (nach Zielstrecke bestimmt)
+    pub cal_ra_pulses: usize,
+    pub cal_dec_pulses: usize,
 }
 
 impl Default for CalibrationReport {
@@ -194,6 +210,10 @@ impl Default for CalibrationReport {
             cal_dec_px_per_s: 0.0,
             dec_clear_ok: true,
             dec_clear_ms: 0.0,
+            cal_ra_dist_px: 0.0,
+            cal_dec_dist_px: 0.0,
+            cal_ra_pulses: 0,
+            cal_dec_pulses: 0,
         }
     }
 }
@@ -203,8 +223,13 @@ pub struct CalibrationWizard {
     pub report: CalibrationReport,
     pub pe_scan_duration_s: f64,
     pub cal_pulse_ms: u32,
+    /// Zielstrecke pro Achse (px); die App setzt sie vor dem Start aus den Kalibrier-Optionen
+    pub cal_target_px: f64,
     pub status_msg: String,
+    /// Ergebnisse übernehmen; wird nach erfolgreichem Abschluss automatisch gesetzt (wie PHD2)
     pub apply_requested: bool,
+    /// "Guiding starten" nach der Kalibrierung geklickt
+    pub guide_requested: bool,
     /// "Kalibrierung starten" geklickt: die App entscheidet über den Schwenk und startet dann
     pub start_requested: bool,
     pub flip_requested: bool,
@@ -221,7 +246,7 @@ pub struct CalibrationWizard {
     seeing_deltas: Vec<(f64, f64)>,
 
     // Phase 3: Multi-Star 2D-Montierungs-Kalibrierung (Ost -> West -> Nord -> Süd)
-    cal_substep: usize,
+    cal_schedule: CalSchedule,
     cal_anchors: Vec<(f32, f32)>,
     cal_prev_med: Option<(f64, f64)>,
     cal_east_vec: (f64, f64),
@@ -272,12 +297,14 @@ impl CalibrationWizard {
             report: CalibrationReport::default(),
             pe_scan_duration_s: 120.0,
             cal_pulse_ms: 450,
+            cal_target_px: DEFAULT_CAL_TARGET_PX,
             status_msg: t(
                 "Ready. Connect camera & mount, check the calibration position, then start.",
                 "Bereit. Kamera & Montierung verbinden, Kalibrier-Position prüfen, dann starten.",
             )
             .into(),
             apply_requested: false,
+            guide_requested: false,
             start_requested: false,
             flip_requested: false,
             hp_frames_target: 12,
@@ -287,7 +314,7 @@ impl CalibrationWizard {
             seeing_anchors: Vec::new(),
             seeing_prev_med: None,
             seeing_deltas: Vec::new(),
-            cal_substep: 0,
+            cal_schedule: CalSchedule::new(DEFAULT_CAL_TARGET_PX),
             cal_anchors: Vec::new(),
             cal_prev_med: None,
             cal_east_vec: (0.0, 0.0),
@@ -346,23 +373,13 @@ impl CalibrationWizard {
     pub fn start(&mut self) {
         self.phase = WizardPhase::HotPixels;
         self.apply_requested = false;
+        self.guide_requested = false;
         self.hp_frames_done = 0;
         self.hp_counts.clear();
         self.seeing_anchors.clear();
         self.seeing_prev_med = None;
         self.seeing_deltas.clear();
-        self.cal_substep = 0;
-        self.cal_anchors.clear();
-        self.cal_prev_med = None;
-        self.cal_east_vec = (0.0, 0.0);
-        self.cal_west_vec = (0.0, 0.0);
-        self.cal_north_vec = (0.0, 0.0);
-        self.cal_south_vec = (0.0, 0.0);
-        self.cal_clear = None;
-        self.cal_clear_done = false;
-        self.cal_trail.clear();
-        self.report.dec_clear_ok = true;
-        self.report.dec_clear_ms = 0.0;
+        self.reset_mount_cal();
         self.pe_start_t_s = None;
         self.pe_elapsed_s = 0.0;
         self.pe_confidence = 0.0;
@@ -381,6 +398,27 @@ impl CalibrationWizard {
             "Phase 1/4: Suche statische Hotpixel (12 Bilder)...",
         )
         .into();
+    }
+
+    /// Achsen-Kalibrierung auf Anfang (auch für den Neustart mit längeren Pulsen).
+    fn reset_mount_cal(&mut self) {
+        self.cal_schedule = CalSchedule::new(self.cal_target_px);
+        self.cal_anchors.clear();
+        self.cal_prev_med = None;
+        self.cal_east_vec = (0.0, 0.0);
+        self.cal_west_vec = (0.0, 0.0);
+        self.cal_north_vec = (0.0, 0.0);
+        self.cal_south_vec = (0.0, 0.0);
+        self.cal_clear = None;
+        self.cal_clear_done = false;
+        self.cal_trail.clear();
+        self.report.dec_clear_ok = true;
+        self.report.dec_clear_ms = 0.0;
+    }
+
+    /// Zielstrecke der laufenden bzw. letzten Achsen-Kalibrierung (px, an die Sternzahl angepasst).
+    pub fn cal_target_now(&self) -> f64 {
+        self.cal_schedule.target()
     }
 
     pub fn abort(&mut self) {
@@ -509,11 +547,12 @@ impl CalibrationWizard {
         }
 
         self.hp_frames_done += 1;
-        self.status_msg = if is_de() {
-            format!("Phase 1/4: Hotpixel-Scan ({}/{})", self.hp_frames_done, self.hp_frames_target)
-        } else {
-            format!("Phase 1/4: Hot-pixel scan ({}/{})", self.hp_frames_done, self.hp_frames_target)
-        };
+        self.status_msg = l10n!(
+            "Phase 1/4: Hot-pixel scan ({}/{})",
+            "Phase 1/4: Hotpixel-Scan ({}/{})",
+            self.hp_frames_done,
+            self.hp_frames_target,
+        );
 
         if self.hp_frames_done >= self.hp_frames_target {
             let min_hits = self.hp_frames_target.saturating_sub(1).max(1);
@@ -529,11 +568,11 @@ impl CalibrationWizard {
             self.seeing_anchors.clear();
             self.seeing_prev_med = None;
             self.seeing_deltas.clear();
-            self.status_msg = if is_de() {
-                format!("Phase 2/4: {} permanente Hotpixel gefunden. Messe Seeing...", self.report.hot_pixels.len())
-            } else {
-                format!("Phase 2/4: {} permanent hot pixels found. Measuring seeing...", self.report.hot_pixels.len())
-            };
+            self.status_msg = l10n!(
+                "Phase 2/4: {} permanent hot pixels found. Measuring seeing...",
+                "Phase 2/4: {} permanente Hotpixel gefunden. Messe Seeing...",
+                self.report.hot_pixels.len(),
+            );
         }
     }
 
@@ -563,11 +602,12 @@ impl CalibrationWizard {
         }
         self.seeing_prev_med = Some(cur);
 
-        self.status_msg = if is_de() {
-            format!("Phase 2/4: Seeing-Analyse ({}/{})", self.seeing_deltas.len(), self.seeing_target)
-        } else {
-            format!("Phase 2/4: Seeing analysis ({}/{})", self.seeing_deltas.len(), self.seeing_target)
-        };
+        self.status_msg = l10n!(
+            "Phase 2/4: Seeing analysis ({}/{})",
+            "Phase 2/4: Seeing-Analyse ({}/{})",
+            self.seeing_deltas.len(),
+            self.seeing_target,
+        );
 
         if self.seeing_deltas.len() >= self.seeing_target {
             let n = self.seeing_deltas.len() as f64;
@@ -600,9 +640,7 @@ impl CalibrationWizard {
             }
 
             self.phase = WizardPhase::MountCal;
-            self.cal_substep = 0;
-            self.cal_anchors.clear();
-            self.cal_prev_med = None;
+            self.reset_mount_cal();
             self.status_msg = t(
                 "Phase 3/4: Multi-star 2D calibration (East / West / North / South)...",
                 "Phase 3/4: Mehrstern-2D-Kalibrierung (Ost / West / Nord / Süd)...",
@@ -628,8 +666,10 @@ impl CalibrationWizard {
             self.cal_anchors = stars.iter().take(20).map(|s| (s.x, s.y)).collect();
             self.cal_prev_med = Some((0.0, 0.0));
             self.cal_trail.push(CalTrailPoint { x: 0.0, y: 0.0, seg: CalSegment::East });
-            self.cal_substep = 1;
-            self.status_msg = t("Phase 3/4: RA-East step 1/4...", "Phase 3/4: RA-Ost Schritt 1/4...").into();
+            // Wenige Sterne: Messrauschen größer, also längere Strecke
+            self.cal_schedule = CalSchedule::new(cal_target_for_stars(self.cal_target_px, self.cal_anchors.len()));
+            self.cal_schedule.start();
+            self.status_msg = self.cal_step_status(CalDir::East, 1, None);
             return Some(WizardPulse {
                 ra_dir: Some(2),
                 ra_ms: self.cal_pulse_ms,
@@ -648,7 +688,7 @@ impl CalibrationWizard {
         self.cal_trail.push(CalTrailPoint {
             x: cur.0,
             y: cur.1,
-            seg: CalSegment::of_substep(self.cal_substep, self.cal_clear.is_some()),
+            seg: CalSegment::of(self.cal_schedule.dir(), self.cal_clear.is_some()),
         });
         let dx = cur.0 - prev.0;
         let dy = cur.1 - prev.1;
@@ -681,26 +721,32 @@ impl CalibrationWizard {
 
         // Bewegung dem Abschnitt zuordnen, zu dem das Bild gehört. Die Ruhebilder am Ende eines
         // Abschnitts zählen mit: Sie enthalten den Rest des letzten Pulses.
-        let target = match cal_slot(self.cal_substep).map(|(dir, _)| dir) {
+        let target = match self.cal_schedule.dir() {
             Some(CalDir::East) => Some(&mut self.cal_east_vec),
             Some(CalDir::West) => Some(&mut self.cal_west_vec),
             Some(CalDir::North) => Some(&mut self.cal_north_vec),
             Some(CalDir::South) => Some(&mut self.cal_south_vec),
             None => None,
         };
-        if let Some(v) = target {
+        let moved = target.map(|v| {
             v.0 += dx;
             v.1 += dy;
-        }
+            v.0.hypot(v.1)
+        });
+        self.cal_schedule.advance(moved.unwrap_or(0.0));
 
-        self.cal_substep += 1;
-
-        if cal_slot(self.cal_substep) == Some((CalDir::North, 0)) && !self.cal_clear_done {
+        if self.cal_schedule.slot() == Some((CalDir::North, 0)) && !self.cal_clear_done {
             // Schwelle: halber RA-Schritt, mindestens 3 sigma des gemessenen Seeings (quer zur
             // RA-Achse, als Abstand zum Startpunkt) und 0.5 px
             let jitter_px = self.report.seeing_jitter_arcsec / plate_scale.max(1e-3);
             let floor = (3.0 * std::f64::consts::SQRT_2 * jitter_px).max(0.5);
-            let mut clear = BacklashClear::new(self.cal_east_vec, self.cal_west_vec, p_ms, floor);
+            let mut clear = BacklashClear::new(
+                self.cal_east_vec,
+                self.cal_west_vec,
+                self.cal_schedule.ra_pulses(),
+                p_ms,
+                floor,
+            );
             let step = clear.feed(cur);
             debug_assert_eq!(step, ClearStep::Pulse);
             self.status_msg = Self::clear_status(clear.sent(), clear.max_pulses());
@@ -710,12 +756,33 @@ impl CalibrationWizard {
         self.cal_slot_action(plate_scale, mount_dec_deg, mount_pier_side)
     }
 
-    fn clear_status(sent: usize, max: usize) -> String {
-        if is_de() {
-            format!("Phase 3/4: DEC-Getriebespiel freiräumen (Nord {sent}/max. {max})...")
-        } else {
-            format!("Phase 3/4: clearing DEC backlash (North {sent}/max. {max})...")
+    /// Statuszeile für einen Kalibrier-Puls; `total` = `None`, solange bis zur Zielstrecke gepulst wird.
+    fn cal_step_status(&self, dir: CalDir, n: usize, total: Option<usize>) -> String {
+        let label = match dir {
+            CalDir::East => t("RA-East step", "RA-Ost Schritt"),
+            CalDir::West => t("RA-West return", "RA-West Rückfahrt"),
+            CalDir::North => t("DEC-North step", "DEC-Nord Schritt"),
+            CalDir::South => t("DEC-South & backlash test", "DEC-Süd & Backlash-Test"),
+        };
+        match total {
+            Some(total) => format!("Phase 3/4: {label} {n}/{total}..."),
+            None => l10n!(
+                "Phase 3/4: {label} {n} (until {target:.0} px)...",
+                "Phase 3/4: {label} {n} (bis {target:.0} px)...",
+                label = label,
+                n = n,
+                target = self.cal_schedule.target(),
+            ),
         }
+    }
+
+    fn clear_status(sent: usize, max: usize) -> String {
+        l10n!(
+            "Phase 3/4: clearing DEC backlash (North {sent}/max. {max})...",
+            "Phase 3/4: DEC-Getriebespiel freiräumen (Nord {sent}/max. {max})...",
+            sent = sent,
+            max = max,
+        )
     }
 
     /// Puls, Ruhebild oder Auswertung für den aktuellen Teilschritt der Achsen-Kalibrierung.
@@ -726,36 +793,67 @@ impl CalibrationWizard {
         mount_pier_side: i32,
     ) -> Option<WizardPulse> {
         let p_ms = self.cal_pulse_ms;
-        match cal_slot(self.cal_substep) {
-            Some((dir, i)) if i < dir.pulses() => {
-                let (n, total) = (i + 1, dir.pulses());
-                let (ra_dir, dec_dir, en, de) = match dir {
-                    CalDir::East => (Some(2), None, "RA-East step", "RA-Ost Schritt"),
-                    CalDir::West => (Some(3), None, "RA-West return", "RA-West Rückfahrt"),
-                    CalDir::North => (None, Some(0), "DEC-North step", "DEC-Nord Schritt"),
-                    CalDir::South => (None, Some(1), "DEC-South & backlash test", "DEC-Süd & Backlash-Test"),
-                };
-                self.status_msg = format!("Phase 3/4: {} {n}/{total}...", t(en, de));
-                Some(WizardPulse {
-                    ra_dir,
-                    ra_ms: if ra_dir.is_some() { p_ms } else { 0 },
-                    dec_dir,
-                    dec_ms: if dec_dir.is_some() { p_ms } else { 0 },
-                })
-            }
-            Some(_) => {
-                // Ruhebild: kein Puls, damit der letzte Puls vollständig im Bild ankommt
-                self.status_msg = t(
-                    "Phase 3/4: waiting for the mount to settle...",
-                    "Phase 3/4: Montierung kommt zur Ruhe...",
-                )
-                .into();
-                None
-            }
-            None => {
-                let total_s = (CalDir::East.pulses() as f64 * p_ms as f64) / 1000.0;
+        if !self.cal_schedule.finished() {
+            return match self.cal_schedule.pulse_dir() {
+                Some(dir) => {
+                    let (n, total) = self.cal_schedule.pulse_progress().unwrap_or((1, None));
+                    self.status_msg = self.cal_step_status(dir, n, total);
+                    let p = dir.pulse(p_ms);
+                    Some(WizardPulse { ra_dir: p.ra_dir, ra_ms: p.ra_ms, dec_dir: p.dec_dir, dec_ms: p.dec_ms })
+                }
+                None => {
+                    // Ruhebild: kein Puls, damit der letzte Puls vollständig im Bild ankommt
+                    self.status_msg = t(
+                        "Phase 3/4: waiting for the mount to settle...",
+                        "Phase 3/4: Montierung kommt zur Ruhe...",
+                    )
+                    .into();
+                    None
+                }
+            };
+        }
+        {
+            {
+                let (ra_n, dec_n) = (self.cal_schedule.ra_pulses(), self.cal_schedule.dec_pulses());
+                let total_s = (ra_n as f64 * p_ms as f64) / 1000.0;
+                let dec_total_s = (dec_n as f64 * p_ms as f64) / 1000.0;
                 let e_len = self.cal_east_vec.0.hypot(self.cal_east_vec.1).max(1e-3);
                 let n_len = self.cal_north_vec.0.hypot(self.cal_north_vec.1).max(1e-3);
+                // Ost minus West: die Pulse-Bewegung zählt doppelt, gleichmäßige Drift fällt heraus
+                let ra_motion = (self.cal_east_vec.0 - self.cal_west_vec.0)
+                    .hypot(self.cal_east_vec.1 - self.cal_west_vec.1)
+                    / 2.0;
+
+                // Zu wenig Strecke: mit doppelt so langen Pulsen neu (PHD2 bricht hier ab)
+                let target = self.cal_schedule.target();
+                let shortest = ra_motion.min(n_len);
+                let no_motion = shortest * plate_scale < CAL_MIN_AXIS_MOTION_AS;
+                if no_motion || shortest < CAL_SHORT_FRACTION * target {
+                    if let Some(longer) = longer_cal_pulse(p_ms, CAL_RESTART_MAX_PULSE_MS) {
+                        self.cal_pulse_ms = longer;
+                        self.reset_mount_cal();
+                        self.status_msg = l10n!(
+                            "Phase 3/4: too little motion (RA {ra:.1} px, DEC {dec:.1} px of {target:.0} px), recalibrating with {ms} ms pulses...",
+                            "Phase 3/4: zu wenig Bewegung (RA {ra:.1} px, DEC {dec:.1} px von {target:.0} px), Kalibrierung neu mit {ms} ms Pulsen...",
+                            ra = ra_motion,
+                            dec = n_len,
+                            target = target,
+                            ms = longer,
+                        );
+                        return None;
+                    }
+                    if no_motion {
+                        self.phase = WizardPhase::Idle;
+                        self.status_msg = l10n!(
+                            "Calibration failed: the stars hardly moved even with {ms} ms pulses (RA {ra:.1} px, DEC {dec:.1} px). Is the mount connected and tracking, and does it accept guide pulses?",
+                            "Kalibrierung fehlgeschlagen: Die Sterne haben sich selbst mit {ms} ms Pulsen kaum bewegt (RA {ra:.1} px, DEC {dec:.1} px). Ist die Montierung verbunden, führt nach und nimmt Guide-Pulse an?",
+                            ms = p_ms,
+                            ra = ra_motion,
+                            dec = n_len,
+                        );
+                        return None;
+                    }
+                }
 
                 let rate_as_s = ((e_len * plate_scale) / total_s.max(0.1)).clamp(1.5, 20.0);
                 let angle_deg = self
@@ -768,12 +866,12 @@ impl CalibrationWizard {
                 let angle_deg = if angle_deg >= 359.95 { 0.0 } else { angle_deg };
 
                 self.report.measured_guide_rate_as_s = rate_as_s;
-                // Ost minus West: die Pulse-Bewegung zählt doppelt, gleichmäßige Drift fällt heraus
-                let ra_motion = (self.cal_east_vec.0 - self.cal_west_vec.0)
-                    .hypot(self.cal_east_vec.1 - self.cal_west_vec.1)
-                    / 2.0;
                 self.report.cal_ra_px_per_s = ra_motion / total_s.max(0.1);
-                self.report.cal_dec_px_per_s = n_len / total_s.max(0.1);
+                self.report.cal_dec_px_per_s = n_len / dec_total_s.max(0.1);
+                self.report.cal_ra_dist_px = ra_motion;
+                self.report.cal_dec_dist_px = n_len;
+                self.report.cal_ra_pulses = ra_n;
+                self.report.cal_dec_pulses = dec_n;
                 self.report.camera_angle_deg = angle_deg;
                 // Getriebespiel aus der Gesamtstrecke nach Süden: gesendete Pulszeit minus der Zeit,
                 // die die gemessene Strecke bei der Nord-Geschwindigkeit gebraucht hätte. Robust
@@ -781,8 +879,8 @@ impl CalibrationWizard {
                 let south_px = -(self.cal_south_vec.0 * self.cal_north_vec.0
                     + self.cal_south_vec.1 * self.cal_north_vec.1)
                     / n_len;
-                let dec_px_per_ms = n_len / (CalDir::North.pulses() as f64 * p_ms as f64);
-                let south_sent_ms = (CalDir::South.pulses() as u32 * p_ms) as f64;
+                let dec_px_per_ms = n_len / (dec_n as f64 * p_ms as f64);
+                let south_sent_ms = ((dec_n + 1) as u32 * p_ms) as f64;
                 self.report.dec_backlash_ms =
                     (south_sent_ms - south_px.max(0.0) / dec_px_per_ms).clamp(0.0, 2000.0);
                 self.report.matrix = CalibMatrix {
@@ -810,17 +908,11 @@ impl CalibrationWizard {
                 self.report.dec_samples.clear();
                 self.report.dec_drift_arcsec_min = 0.0;
                 self.report.pa_error_arcmin = 0.0;
-                self.status_msg = if is_de() {
-                    format!(
-                        "Phase 4/4: Montierungs-PE-Signatur einlernen (mind. {:.0} s, danach bis stabil)...",
-                        self.pe_scan_duration_s
-                    )
-                } else {
-                    format!(
-                        "Phase 4/4: Learning mount PE signature (min. {:.0} s, then until stable)...",
-                        self.pe_scan_duration_s
-                    )
-                };
+                self.status_msg = l10n!(
+                    "Phase 4/4: Learning mount PE signature (min. {:.0} s, then until stable)...",
+                    "Phase 4/4: Montierungs-PE-Signatur einlernen (mind. {:.0} s, danach bis stabil)...",
+                    self.pe_scan_duration_s,
+                );
                 None
             }
         }
@@ -848,17 +940,11 @@ impl CalibrationWizard {
         else {
             // Kein Ankerstern gefunden (Wolke, oder Sterne aus dem Bild gelaufen): sichtbar melden
             // statt stillschweigend stehen zu bleiben.
-            self.status_msg = if is_de() {
-                format!(
-                    "Phase 4/4: Ankersterne nicht gefunden ({:.0} s gemessen). Wolken? Sterne aus dem Bild gelaufen? Warte...",
-                    self.pe_elapsed_s
-                )
-            } else {
-                format!(
-                    "Phase 4/4: anchor stars not found ({:.0} s measured). Clouds? Stars drifted out of the frame? Waiting...",
-                    self.pe_elapsed_s
-                )
-            };
+            self.status_msg = l10n!(
+                "Phase 4/4: anchor stars not found ({:.0} s measured). Clouds? Stars drifted out of the frame? Waiting...",
+                "Phase 4/4: Ankersterne nicht gefunden ({:.0} s gemessen). Wolken? Sterne aus dem Bild gelaufen? Warte...",
+                self.pe_elapsed_s,
+            );
             return;
         };
         self.pe_last_shift = (med_dx_px, med_dy_px);
@@ -920,56 +1006,43 @@ impl CalibrationWizard {
             self.pe_confidence = conf as f32;
 
             self.pe_stability_note = if elapsed < self.pe_scan_duration_s {
-                if is_de() {
-                    format!("Basis-Phase: {:.0}/{:.0}s — Modell lernt Montierungskurve...", elapsed, self.pe_scan_duration_s)
-                } else {
-                    format!("Baseline phase: {:.0}/{:.0}s — learning mount curve...", elapsed, self.pe_scan_duration_s)
-                }
+                l10n!(
+                    "Baseline phase: {:.0}/{:.0}s — learning mount curve...",
+                    "Basis-Phase: {:.0}/{:.0}s — Modell lernt Montierungskurve...",
+                    elapsed,
+                    self.pe_scan_duration_s,
+                )
             } else if self.pe_stable_checks >= 3 && conf >= 0.88 {
                 t(
                     "Curve converged — mount signature fully captured!",
                     "Kurve stabil — Montierungs-Signatur vollständig erfasst!",
                 )
                 .into()
-            } else if is_de() {
-                format!(
+            } else {
+                l10n!(
+                    "Fine-tuning ({}/3 stable checks, confidence {:.0}%) — ready to accept manually",
                     "Feinabgleich ({}/3 stabile Prüfungen, Sicherheit {:.0}%) — ab jetzt manuell übernehmbar",
                     self.pe_stable_checks.min(3),
-                    conf * 100.0
-                )
-            } else {
-                format!(
-                    "Fine-tuning ({}/3 stable checks, confidence {:.0}%) — ready to accept manually",
-                    self.pe_stable_checks.min(3),
-                    conf * 100.0
+                    conf * 100.0,
                 )
             };
         } else if elapsed < 25.0 {
             self.pe_confidence = (elapsed / self.pe_scan_duration_s.max(60.0) * 0.4).clamp(0.0, 0.25) as f32;
-            self.pe_stability_note = if is_de() {
-                format!("Sammle Erst-Messwerte ({:.0} s)...", elapsed)
-            } else {
-                format!("Collecting initial samples ({:.0} s)...", elapsed)
-            };
+            self.pe_stability_note = l10n!(
+                "Collecting initial samples ({:.0} s)...",
+                "Sammle Erst-Messwerte ({:.0} s)...",
+                elapsed,
+            );
         }
 
-        self.status_msg = if is_de() {
-            format!(
-                "Phase 4/4: PE-Einlernen {:.0}s (Basis {:.0}s) | Sicherheit {:.0}% | {} Sterne",
-                elapsed,
-                self.pe_scan_duration_s,
-                self.pe_confidence * 100.0,
-                self.pe_anchors.len()
-            )
-        } else {
-            format!(
-                "Phase 4/4: PE learning {:.0}s (min {:.0}s) | Confidence {:.0}% | {} stars",
-                elapsed,
-                self.pe_scan_duration_s,
-                self.pe_confidence * 100.0,
-                self.pe_anchors.len()
-            )
-        };
+        self.status_msg = l10n!(
+            "Phase 4/4: PE learning {:.0}s (min {:.0}s) | Confidence {:.0}% | {} stars",
+            "Phase 4/4: PE-Einlernen {:.0}s (Basis {:.0}s) | Sicherheit {:.0}% | {} Sterne",
+            elapsed,
+            self.pe_scan_duration_s,
+            self.pe_confidence * 100.0,
+            self.pe_anchors.len(),
+        );
 
         let min_done = elapsed >= self.pe_scan_duration_s;
         let auto_converged = min_done
@@ -989,31 +1062,21 @@ impl CalibrationWizard {
         }
         self.analyze_pe_spectrum();
         self.phase = WizardPhase::Done;
+        // Wie PHD2: eine abgeschlossene Kalibrierung gilt sofort, ohne extra Klick
+        self.apply_requested = true;
         self.status_msg = if manual_override {
-            if is_de() {
-                format!(
-                    "PE-Scan nach {:.0} s manuell übernommen (Sicherheit {:.0}%)! Ergebnisse jetzt anwenden.",
-                    self.pe_elapsed_s,
-                    self.pe_confidence * 100.0
-                )
-            } else {
-                format!(
-                    "PE scan accepted manually after {:.0} s (confidence {:.0}%)! Apply results now.",
-                    self.pe_elapsed_s,
-                    self.pe_confidence * 100.0
-                )
-            }
-        } else if is_de() {
-            format!(
-                "Montierungs-Signatur vollständig erfasst ({:.0} s, Sicherheit {:.0}%)! Ergebnisse übernehmen.",
+            l10n!(
+                "PE scan accepted manually after {:.0} s (confidence {:.0}%). All results applied.",
+                "PE-Scan nach {:.0} s manuell übernommen (Sicherheit {:.0}%). Alle Ergebnisse übernommen.",
                 self.pe_elapsed_s,
-                self.pe_confidence * 100.0
+                self.pe_confidence * 100.0,
             )
         } else {
-            format!(
-                "Mount signature fully captured ({:.0} s, confidence {:.0}%)! Apply results now.",
+            l10n!(
+                "Mount signature fully captured ({:.0} s, confidence {:.0}%). All results applied.",
+                "Montierungs-Signatur vollständig erfasst ({:.0} s, Sicherheit {:.0}%). Alle Ergebnisse übernommen.",
                 self.pe_elapsed_s,
-                self.pe_confidence * 100.0
+                self.pe_confidence * 100.0,
             )
         };
     }
@@ -1172,30 +1235,19 @@ impl CalibrationWizard {
             ui.add_space(6.0);
             let min_frac = (self.pe_elapsed_s / self.pe_scan_duration_s.max(1.0)).clamp(0.0, 1.0) as f32;
             let bar1_txt = if self.pe_elapsed_s < self.pe_scan_duration_s {
-                if is_de() {
-                    format!(
-                        "⏱ Basis-Scan: {:.0} / {:.0} s ({:.0}%)",
-                        self.pe_elapsed_s,
-                        self.pe_scan_duration_s,
-                        min_frac * 100.0
-                    )
-                } else {
-                    format!(
-                        "⏱ Baseline scan: {:.0} / {:.0} s ({:.0}%)",
-                        self.pe_elapsed_s,
-                        self.pe_scan_duration_s,
-                        min_frac * 100.0
-                    )
-                }
-            } else if is_de() {
-                format!(
-                    "✔ Basis-Scan ({:.0} s) fertig — Gesamtzeit {:.0} s (Fein-Lernen aktiv)",
-                    self.pe_scan_duration_s, self.pe_elapsed_s
+                l10n!(
+                    "⏱ Baseline scan: {:.0} / {:.0} s ({:.0}%)",
+                    "⏱ Basis-Scan: {:.0} / {:.0} s ({:.0}%)",
+                    self.pe_elapsed_s,
+                    self.pe_scan_duration_s,
+                    min_frac * 100.0,
                 )
             } else {
-                format!(
+                l10n!(
                     "✔ Baseline scan ({:.0} s) done — total {:.0} s (fine-tuning active)",
-                    self.pe_scan_duration_s, self.pe_elapsed_s
+                    "✔ Basis-Scan ({:.0} s) fertig — Gesamtzeit {:.0} s (Fein-Lernen aktiv)",
+                    self.pe_scan_duration_s,
+                    self.pe_elapsed_s,
                 )
             };
             ui.add(egui::ProgressBar::new(min_frac).text(bar1_txt).animate(min_frac < 1.0));
@@ -1258,15 +1310,17 @@ impl CalibrationWizard {
             if self.phase == WizardPhase::Done {
                 if ui
                     .add(
-                        egui::Button::new(t(
-                            "✔ Apply All Results + 2D Matrix",
-                            "✔ Alle Ergebnisse + 2D-Matrix übernehmen",
-                        ))
-                        .min_size(egui::vec2(290.0, 30.0)),
+                        egui::Button::new(t("▶ Start Guiding", "▶ Guiding starten"))
+                            .fill(egui::Color32::from_rgb(44, 96, 68))
+                            .min_size(egui::vec2(200.0, 30.0)),
                     )
+                    .on_hover_text(t(
+                        "The calibration is already applied. Switches to the live view and starts guiding.",
+                        "Die Kalibrierung ist bereits übernommen. Wechselt zur Live-Ansicht und startet das Guiding.",
+                    ))
                     .clicked()
                 {
-                    self.apply_requested = true;
+                    self.guide_requested = true;
                 }
             }
         });
@@ -1279,17 +1333,11 @@ impl CalibrationWizard {
             .striped(true)
             .show(ui, |ui| {
                 ui.strong(t("1. Static Hot-Pixel Map", "1. Statische Hotpixel-Karte"));
-                ui.label(if is_de() {
-                    format!(
-                        "{} permanente Hotpixel erkannt (werden live per Median entfernt)",
-                        self.report.hot_pixels.len()
-                    )
-                } else {
-                    format!(
-                        "{} permanent hot pixels detected (removed live via median filter)",
-                        self.report.hot_pixels.len()
-                    )
-                });
+                ui.label(l10n!(
+                    "{} permanent hot pixels detected (removed live via median filter)",
+                    "{} permanente Hotpixel erkannt (werden live per Median entfernt)",
+                    self.report.hot_pixels.len(),
+                ));
                 ui.end_row();
 
                 ui.strong(t("2. Current Seeing (Multi-Star)", "2. Heutiges Seeing (Mehrstern)"));
@@ -1309,41 +1357,25 @@ impl CalibrationWizard {
                 } else {
                     "West"
                 };
-                ui.label(if is_de() {
-                    format!(
-                        "Rate {:.2}\"/s | Winkel {:.1}° | Cal-Dec {:+.1}° | Pier {} | Backlash ~{:.0} ms",
-                        self.report.measured_guide_rate_as_s,
-                        self.report.camera_angle_deg,
-                        self.report.matrix.cal_dec_deg,
-                        pier_lbl,
-                        self.report.dec_backlash_ms,
-                    )
-                } else {
-                    format!(
-                        "Rate {:.2}\"/s | Angle {:.1}° | Cal-Dec {:+.1}° | Pier {} | Backlash ~{:.0} ms",
-                        self.report.measured_guide_rate_as_s,
-                        self.report.camera_angle_deg,
-                        self.report.matrix.cal_dec_deg,
-                        pier_lbl,
-                        self.report.dec_backlash_ms,
-                    )
-                });
+                ui.label(l10n!(
+                    "Rate {:.2}\"/s | Angle {:.1}° | Cal-Dec {:+.1}° | Pier {} | Backlash ~{:.0} ms",
+                    "Rate {:.2}\"/s | Winkel {:.1}° | Cal-Dec {:+.1}° | Pier {} | Backlash ~{:.0} ms",
+                    self.report.measured_guide_rate_as_s,
+                    self.report.camera_angle_deg,
+                    self.report.matrix.cal_dec_deg,
+                    pier_lbl,
+                    self.report.dec_backlash_ms,
+                ));
                 ui.end_row();
                 if !self.report.dec_clear_ok {
                     ui.label("");
                     ui.colored_label(
                         egui::Color32::from_rgb(229, 192, 123),
-                        if is_de() {
-                            format!(
-                                "DEC-Spiel nach {:.0} ms Nord-Pulsen nicht freigeräumt: DEC-Rate und Spiel können zu klein sein. DEC-Verbindung prüfen oder längere Pulse wählen.",
-                                self.report.dec_clear_ms
-                            )
-                        } else {
-                            format!(
-                                "DEC backlash not cleared after {:.0} ms of North pulses: DEC rate and backlash may be too low. Check the DEC connection or use longer pulses.",
-                                self.report.dec_clear_ms
-                            )
-                        },
+                        l10n!(
+                            "DEC backlash not cleared after {:.0} ms of North pulses: DEC rate and backlash may be too low. Check the DEC connection or use longer pulses.",
+                            "DEC-Spiel nach {:.0} ms Nord-Pulsen nicht freigeräumt: DEC-Rate und Spiel können zu klein sein. DEC-Verbindung prüfen oder längere Pulse wählen.",
+                            self.report.dec_clear_ms,
+                        ),
                     );
                     ui.end_row();
                 }
@@ -1357,22 +1389,20 @@ impl CalibrationWizard {
                         self.report.fast_pe_snr,
                         t("ACTIVE", "AKTIV")
                     )
-                } else if is_de() {
-                    format!("kein signifikanter schneller PE (SNR {:.1} — AUS)", self.report.fast_pe_snr)
                 } else {
-                    format!("no significant fast PE (SNR {:.1} — OFF)", self.report.fast_pe_snr)
+                    l10n!(
+                        "no significant fast PE (SNR {:.1} — OFF)",
+                        "kein signifikanter schneller PE (SNR {:.1} — AUS)",
+                        self.report.fast_pe_snr,
+                    )
                 };
-                ui.label(if is_de() {
-                    format!(
-                        "Schnell: {}  |  Langsam: {:.0}s (~±{:.2}\")",
-                        fast_status, self.report.slow_pe_period_s, self.report.slow_pe_amp_arcsec,
-                    )
-                } else {
-                    format!(
-                        "Fast: {}  |  Slow: {:.0}s (~±{:.2}\")",
-                        fast_status, self.report.slow_pe_period_s, self.report.slow_pe_amp_arcsec,
-                    )
-                });
+                ui.label(l10n!(
+                    "Fast: {}  |  Slow: {:.0}s (~±{:.2}\")",
+                    "Schnell: {}  |  Langsam: {:.0}s (~±{:.2}\")",
+                    fast_status,
+                    self.report.slow_pe_period_s,
+                    self.report.slow_pe_amp_arcsec,
+                ));
                 ui.end_row();
 
                 ui.strong(t("5. Polar Alignment Error", "5. Polfehler (Einnordung)"));
@@ -1393,17 +1423,14 @@ impl CalibrationWizard {
                 } else {
                     t("Recommended: Both", "Empfohlen: Beide")
                 };
-                ui.label(if is_de() {
-                    format!(
-                        "DEC-Drift {:+.2}\"/min → Mindest-Polfehler ~{:.1}' ({}) | {}",
-                        self.report.dec_drift_arcsec_min, pa, pa_rating, rec_dec_str
-                    )
-                } else {
-                    format!(
-                        "DEC drift {:+.2}\"/min → min polar error ~{:.1}' ({}) | {}",
-                        self.report.dec_drift_arcsec_min, pa, pa_rating, rec_dec_str
-                    )
-                });
+                ui.label(l10n!(
+                    "DEC drift {:+.2}\"/min → min polar error ~{:.1}' ({}) | {}",
+                    "DEC-Drift {:+.2}\"/min → Mindest-Polfehler ~{:.1}' ({}) | {}",
+                    self.report.dec_drift_arcsec_min,
+                    pa,
+                    pa_rating,
+                    rec_dec_str,
+                ));
                 ui.end_row();
             });
 
@@ -1554,14 +1581,23 @@ mod tests {
     /// Guide-Geschwindigkeit und Getriebespiel müssen trotzdem stimmen. DEC-Spiel: bei jedem
     /// Richtungswechsel gehen `backlash_ms` Pulszeit verloren; `gear_south`: lief zuletzt nach Süd.
     fn run_mount_cal_with_lag(backlash_ms: f64, gear_south: bool) -> CalibrationReport {
-        let (ra_px_per_pulse, dec_px_per_pulse, pulse_ms) = (2.0, 1.5, 450.0);
+        let (rep, phase, _) = run_mount_cal(1.0, backlash_ms, gear_south);
+        assert_eq!(phase, WizardPhase::PeriodicError, "calibration did not finish");
+        rep
+    }
+
+    /// Achsen-Kalibrierung mit 450-ms-Startpulsen; `speed` skaliert die Geschwindigkeit der
+    /// Montierung (1.0 = 2 px RA bzw. 1.5 px DEC pro 450-ms-Puls). Liefert Bericht, Endphase und
+    /// zuletzt verwendete Pulslänge.
+    fn run_mount_cal(speed: f64, backlash_ms: f64, gear_south: bool) -> (CalibrationReport, WizardPhase, u32) {
+        let (ra_px_per_ms, dec_px_per_ms) = (speed * 2.0 / 450.0, speed * 1.5 / 450.0);
         let base = [(100.0_f32, 100.0_f32), (300.0, 220.0), (520.0, 140.0), (240.0, 400.0)];
         let mut w = CalibrationWizard::new();
-        w.cal_pulse_ms = pulse_ms as u32;
+        w.cal_pulse_ms = 450;
         w.phase = WizardPhase::MountCal;
         let (mut pos, mut next, mut after) = ((0.0_f64, 0.0_f64), (0.0, 0.0), (0.0, 0.0));
         let (mut engaged, mut slack) = (if gear_south { 1u8 } else { 0u8 }, 0.0_f64);
-        for _ in 0..200 {
+        for _ in 0..3000 {
             if w.phase != WizardPhase::MountCal {
                 break;
             }
@@ -1580,8 +1616,8 @@ mod tests {
             let mut mv = (0.0, 0.0);
             if let Some(p) = pulse {
                 match p.ra_dir {
-                    Some(2) => mv.0 += ra_px_per_pulse,
-                    Some(3) => mv.0 -= ra_px_per_pulse,
+                    Some(2) => mv.0 += ra_px_per_ms * p.ra_ms as f64,
+                    Some(3) => mv.0 -= ra_px_per_ms * p.ra_ms as f64,
                     _ => {}
                 }
                 if let Some(d) = p.dec_dir {
@@ -1589,9 +1625,9 @@ mod tests {
                         engaged = d;
                         slack = backlash_ms;
                     }
-                    let lost = slack.min(pulse_ms);
+                    let lost = slack.min(p.dec_ms as f64);
                     slack -= lost;
-                    let eff = dec_px_per_pulse * (pulse_ms - lost) / pulse_ms;
+                    let eff = dec_px_per_ms * (p.dec_ms as f64 - lost);
                     mv.1 += if d == 0 { eff } else { -eff };
                 }
             }
@@ -1599,8 +1635,26 @@ mod tests {
             next = (after.0 + 0.6 * mv.0, after.1 + 0.6 * mv.1);
             after = (0.4 * mv.0, 0.4 * mv.1);
         }
-        assert_eq!(w.phase, WizardPhase::PeriodicError, "calibration did not finish");
-        w.report.clone()
+        (w.report.clone(), w.phase, w.cal_pulse_ms)
+    }
+
+    #[test]
+    fn mount_cal_restarts_with_longer_pulses_when_motion_is_short() {
+        // 15-mal zu langsam: 30 Pulse x 0.13 px reichen nicht für die halbe Zielstrecke -> Neustart
+        let (rep, phase, pulse_ms) = run_mount_cal(1.0 / 15.0, 0.0, false);
+        assert_eq!(phase, WizardPhase::PeriodicError);
+        assert!(pulse_ms > 450, "pulse {pulse_ms}");
+        let ra_expected = 2.0 / 15.0 / 0.45;
+        assert!((rep.cal_ra_px_per_s / ra_expected - 1.0).abs() < 0.02, "ra {}", rep.cal_ra_px_per_s);
+        // 4 Sterne: Zielstrecke 12 px x 1.3
+        assert!(rep.cal_ra_dist_px >= CAL_SHORT_FRACTION * 15.6, "dist {}", rep.cal_ra_dist_px);
+    }
+
+    #[test]
+    fn mount_cal_fails_when_the_mount_does_not_move() {
+        let (_, phase, pulse_ms) = run_mount_cal(0.0, 0.0, false);
+        assert_eq!(phase, WizardPhase::Idle);
+        assert_eq!(pulse_ms, CAL_RESTART_MAX_PULSE_MS);
     }
 
     #[test]

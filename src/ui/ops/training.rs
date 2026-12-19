@@ -7,7 +7,7 @@ use crate::cloud::dataset::{
 use crate::hardware::CameraFrame;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::l10n;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -109,11 +109,11 @@ impl ArgusApp {
                 self.dataset_recorder = Some(rec);
             }
             Err(e) => {
-                self.last_error = Some(if is_de() {
-                    format!("Datensammel-Modus konnte nicht starten: {e:#}")
-                } else {
-                    format!("Training data mode could not start: {e:#}")
-                });
+                self.last_error = Some(l10n!(
+                    "Training data mode could not start: {e:#}",
+                    "Datensammel-Modus konnte nicht starten: {e:#}",
+                    e = e,
+                ));
             }
         }
     }
@@ -159,7 +159,7 @@ impl ArgusApp {
             append_session_log(
                 "INFO",
                 &format!(
-                    "Datensammel-Modus: Optik geändert, Sitzung {} abgeschlossen ({} Frames), neue Sitzung beginnt",
+                    "Data collection: optics changed, session {} finished ({} frames), starting a new session",
                     old.session_id, old.frames_total
                 ),
             );
@@ -377,11 +377,11 @@ impl ArgusApp {
         let cap_bytes = (self.cfg.cloud.training_disk_cap_gb.max(0.5) * 1e9) as u64;
         let Some(recorder) = self.dataset_recorder.as_mut() else { return };
         if let Err(e) = recorder.write_frame(rec, &patches, &psfs) {
-            let msg = if is_de() {
-                format!("Datensammel-Modus: Schreibfehler, Aufnahme beendet ({e:#})")
-            } else {
-                format!("Training data mode: write error, recording stopped ({e:#})")
-            };
+            let msg = l10n!(
+                "Training data mode: write error, recording stopped ({e:#})",
+                "Datensammel-Modus: Schreibfehler, Aufnahme beendet ({e:#})",
+                e = e,
+            );
             append_session_log("ERROR", &msg);
             self.last_error = Some(msg);
             self.stop_training_mode();

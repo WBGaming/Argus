@@ -151,19 +151,12 @@ pub fn discover_alpaca_devices(
         }
     }
 
-    notes.push(if crate::ui::i18n::is_de() {
-        format!(
-            "ASCOM Alpaca: {} Kamera(s), {} Montierung(en) gefunden",
-            cameras.len(),
-            mounts.len()
-        )
-    } else {
-        format!(
-            "ASCOM Alpaca: {} camera(s), {} mount(s) found",
-            cameras.len(),
-            mounts.len()
-        )
-    });
+    notes.push(crate::ui::i18n::l10n!(
+        "ASCOM Alpaca: {} camera(s), {} mount(s) found",
+        "ASCOM Alpaca: {} Kamera(s), {} Montierung(en) gefunden",
+        cameras.len(),
+        mounts.len(),
+    ));
 
     (cameras, mounts, notes)
 }
@@ -275,11 +268,11 @@ impl AlpacaCamera {
             .get(&url)
             .send()
             .with_context(|| {
-                crate::ui::i18n::l10n!("GET {url} failed", "GET {url} fehlgeschlagen")
+                crate::ui::i18n::l10n!("GET {url} failed", "GET {url} fehlgeschlagen", url = url)
             })?
             .json()
             .with_context(|| {
-                crate::ui::i18n::l10n!("Invalid JSON from {url}", "Ungültiges JSON von {url}")
+                crate::ui::i18n::l10n!("Invalid JSON from {url}", "Ungültiges JSON von {url}", url = url)
             })?;
 
         if resp.error_number != 0 {
@@ -294,7 +287,8 @@ impl AlpacaCamera {
         resp.value.ok_or_else(|| {
             anyhow!(crate::ui::i18n::l10n!(
                 "Missing Value field for {prop}",
-                "Fehlendes Value-Feld bei {prop}"
+                "Fehlendes Value-Feld bei {prop}",
+                prop = prop,
             ))
         })
     }
@@ -314,7 +308,7 @@ impl AlpacaCamera {
             .form(&form)
             .send()
             .with_context(|| {
-                crate::ui::i18n::l10n!("PUT {url} failed", "PUT {url} fehlgeschlagen")
+                crate::ui::i18n::l10n!("PUT {url} failed", "PUT {url} fehlgeschlagen", url = url)
             })?
             .json()?;
 
@@ -568,7 +562,10 @@ impl CameraBackend for AlpacaCamera {
 /// und transponiert direkt in Standard-Row-Major [y * width + x].
 pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     if buf.len() < 44 {
-        return Err(anyhow!("ImageBytes-Antwort zu kurz ({} Bytes)", buf.len()));
+        return Err(anyhow!(
+            "{}",
+            crate::ui::i18n::l10n!("ImageBytes response too short ({} bytes)", "ImageBytes-Antwort zu kurz ({} Bytes)", buf.len())
+        ));
     }
     let read_i32 =
         |off: usize| -> i32 { i32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) };
@@ -577,21 +574,22 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     if err_num != 0 {
         return Err(anyhow!("Alpaca ImageBytes ErrorNumber={err_num}"));
     }
-    let data_start = read_i32(16) as usize;
+    // Werte aus dem Treiber begrenzen: negative oder riesige Maße würden sonst überlaufen bzw.
+    // eine Riesen-Allokation auslösen
+    let dim = |v: i32, max: usize| usize::try_from(v).ok().filter(|&d| d <= max).unwrap_or(0);
+    let data_start = usize::try_from(read_i32(16)).unwrap_or(usize::MAX);
     let tx_type = read_i32(24);
     let rank = read_i32(28).max(2) as usize;
-    let width = read_i32(32) as usize;
-    let height = read_i32(36) as usize;
-    let planes = if rank >= 3 {
-        (read_i32(40).max(1)) as usize
-    } else {
-        1
-    };
+    let width = dim(read_i32(32), 32_768);
+    let height = dim(read_i32(36), 32_768);
+    let planes = if rank >= 3 { dim(read_i32(40), 4).max(1) } else { 1 };
 
     if width == 0 || height == 0 || data_start > buf.len() {
         return Err(anyhow!(crate::ui::i18n::l10n!(
             "Invalid image dimensions: {width}x{height}",
-            "Ungültige Bilddimensionen: {width}x{height}"
+            "Ungültige Bilddimensionen: {width}x{height}",
+            width = width,
+            height = height,
         )));
     }
 
@@ -604,7 +602,8 @@ pub fn decode_image_bytes(buf: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
         other => {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "Unsupported TransmissionElementType: {other}",
-                "Nicht unterstützter TransmissionElementType: {other}"
+                "Nicht unterstützter TransmissionElementType: {other}",
+                other = other,
             )));
         }
     };

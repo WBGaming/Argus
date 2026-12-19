@@ -9,7 +9,10 @@ mod cloud;
 mod help;
 mod live_view;
 mod performance;
+mod polar_align;
 mod pulse_log;
 mod settings;
+mod start_screen;
 
 pub(in crate::ui) use cal_mini_view::CalViewSnapshot;
+pub(in crate::ui) use polar_align::PolarRun;

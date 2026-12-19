@@ -2,7 +2,7 @@
 
 use crate::hardware::telescope::MountCmd;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::star_tracking::{CometPhase, CometVectorTracker, StarCandidateScan, StarVerdict};
 use crate::vision::detector::DetectedStar;
 use eframe::egui;
@@ -74,11 +74,12 @@ impl ArgusApp {
                         let frac = (got as f32 / tot as f32).clamp(0.0, 1.0);
                         ui.add(
                             egui::ProgressBar::new(frac)
-                                .text(if is_de() {
-                                    format!("Analysiere Stern: {got}/{tot} Bilder...")
-                                } else {
-                                    format!("Analyzing star: {got}/{tot} frames...")
-                                })
+                                .text(l10n!(
+                                    "Analyzing star: {got}/{tot} frames...",
+                                    "Analysiere Stern: {got}/{tot} Bilder...",
+                                    got = got,
+                                    tot = tot,
+                                ))
                                 .animate(true),
                         );
                         ui.small(t(
@@ -103,17 +104,16 @@ impl ArgusApp {
                         ui.colored_label(v_col, v_lbl);
                         ui.small(&scan.reason);
                         ui.add_space(4.0);
-                        ui.monospace(if is_de() {
-                            format!(
-                                "Pos: ({:.1}, {:.1}) px\nØ SNR: {:.1} | FWHM: {:.2} px\nJitter: {:.2} px | Sätt.: {:.0}%",
-                                scan.cx, scan.cy, scan.mean_snr, scan.mean_fwhm_px, scan.jitter_px, scan.max_sat * 100.0
-                            )
-                        } else {
-                            format!(
-                                "Pos: ({:.1}, {:.1}) px\nAvg SNR: {:.1} | FWHM: {:.2} px\nJitter: {:.2} px | Sat: {:.0}%",
-                                scan.cx, scan.cy, scan.mean_snr, scan.mean_fwhm_px, scan.jitter_px, scan.max_sat * 100.0
-                            )
-                        });
+                        ui.monospace(l10n!(
+                            "Pos: ({:.1}, {:.1}) px\nAvg SNR: {:.1} | FWHM: {:.2} px\nJitter: {:.2} px | Sat: {:.0}%",
+                            "Pos: ({:.1}, {:.1}) px\nØ SNR: {:.1} | FWHM: {:.2} px\nJitter: {:.2} px | Sätt.: {:.0}%",
+                            scan.cx,
+                            scan.cy,
+                            scan.mean_snr,
+                            scan.mean_fwhm_px,
+                            scan.jitter_px,
+                            scan.max_sat * 100.0,
+                        ));
                         ui.add_space(6.0);
                         let add_txt = if scan.verdict == StarVerdict::NotRecommended {
                             t("➕ Add to Swarm Anyway", "➕ Trotzdem zum Schwarm hinzufügen")
@@ -131,11 +131,13 @@ impl ArgusApp {
                                     scan.mean_snr,
                                 ) {
                                     self.inspected_slot_id = Some(new_id);
-                                    self.status_line = if is_de() {
-                                        format!("➕ Stern #{new_id} manuell zum Schwarm hinzugefügt ({:.0}, {:.0})", scan.cx, scan.cy)
-                                    } else {
-                                        format!("➕ Star #{new_id} manually added to swarm ({:.0}, {:.0})", scan.cx, scan.cy)
-                                    };
+                                    self.status_line = l10n!(
+                                        "➕ Star #{new_id} manually added to swarm ({:.0}, {:.0})",
+                                        "➕ Stern #{new_id} manuell zum Schwarm hinzugefügt ({:.0}, {:.0})",
+                                        scan.cx,
+                                        scan.cy,
+                                        new_id = new_id,
+                                    );
                                 }
                             } else {
                                 self.manual_preferred_stars.push(DetectedStar {
@@ -145,11 +147,12 @@ impl ArgusApp {
                                     snr: scan.mean_snr,
                                     elongation: 1.0,
                                 });
-                                self.status_line = if is_de() {
-                                    format!("➕ Stern ({:.0}, {:.0}) für nächsten Guiding-Start vorgemerkt", scan.cx, scan.cy)
-                                } else {
-                                    format!("➕ Star ({:.0}, {:.0}) queued for next guiding start", scan.cx, scan.cy)
-                                };
+                                self.status_line = l10n!(
+                                    "➕ Star ({:.0}, {:.0}) queued for next guiding start",
+                                    "➕ Stern ({:.0}, {:.0}) für nächsten Guiding-Start vorgemerkt",
+                                    scan.cx,
+                                    scan.cy,
+                                );
                             }
                             self.star_scan = None;
                         }
@@ -179,21 +182,20 @@ impl ArgusApp {
                         };
                         ui.colored_label(st_txt.1, st_txt.0);
                         let ps = self.plate_scale() as f32;
-                        ui.monospace(if is_de() {
-                            format!(
-                                "Pos: ({:.2}, {:.2}) px\nAnker: ({:.2}, {:.2}) px\nKI-σ: ±{:.3} / ±{:.3} px\n      (±{:.2}\" / ±{:.2}\")\nSeeing-RMS: {:.2} px\nPSF-Karte: {} Bilder",
-                                slot.pred_x, slot.pred_y, slot.anchor_x, slot.anchor_y,
-                                slot.sigma_x, slot.sigma_y, slot.sigma_x * ps, slot.sigma_y * ps,
-                                slot.seeing_rms_px, slot.psf_frames
-                            )
-                        } else {
-                            format!(
-                                "Pos: ({:.2}, {:.2}) px\nAnchor: ({:.2}, {:.2}) px\nAI-σ: ±{:.3} / ±{:.3} px\n      (±{:.2}\" / ±{:.2}\")\nSeeing RMS: {:.2} px\nPSF Map: {} frames",
-                                slot.pred_x, slot.pred_y, slot.anchor_x, slot.anchor_y,
-                                slot.sigma_x, slot.sigma_y, slot.sigma_x * ps, slot.sigma_y * ps,
-                                slot.seeing_rms_px, slot.psf_frames
-                            )
-                        });
+                        ui.monospace(l10n!(
+                            "Pos: ({:.2}, {:.2}) px\nAnchor: ({:.2}, {:.2}) px\nAI-σ: ±{:.3} / ±{:.3} px\n      (±{:.2}\" / ±{:.2}\")\nSeeing RMS: {:.2} px\nPSF Map: {} frames",
+                            "Pos: ({:.2}, {:.2}) px\nAnker: ({:.2}, {:.2}) px\nKI-σ: ±{:.3} / ±{:.3} px\n      (±{:.2}\" / ±{:.2}\")\nSeeing-RMS: {:.2} px\nPSF-Karte: {} Bilder",
+                            slot.pred_x,
+                            slot.pred_y,
+                            slot.anchor_x,
+                            slot.anchor_y,
+                            slot.sigma_x,
+                            slot.sigma_y,
+                            slot.sigma_x * ps,
+                            slot.sigma_y * ps,
+                            slot.seeing_rms_px,
+                            slot.psf_frames,
+                        ));
                         ui.add_space(6.0);
                         if ui
                             .add(
@@ -204,11 +206,11 @@ impl ArgusApp {
                         {
                             self.orchestrator.remove_slot(slot_id, false);
                             self.inspected_slot_id = None;
-                            self.status_line = if is_de() {
-                                format!("Stern #{slot_id} aus Schwarm entfernt.")
-                            } else {
-                                format!("Star #{slot_id} removed from swarm.")
-                            };
+                            self.status_line = l10n!(
+                                "Star #{slot_id} removed from swarm.",
+                                "Stern #{slot_id} aus Schwarm entfernt.",
+                                slot_id = slot_id,
+                            );
                         }
                         if ui
                             .add(
@@ -222,11 +224,11 @@ impl ArgusApp {
                         {
                             self.orchestrator.remove_slot(slot_id, true);
                             self.inspected_slot_id = None;
-                            self.status_line = if is_de() {
-                                format!("Stern #{slot_id} entfernt & dauerhaft ignoriert.")
-                            } else {
-                                format!("Star #{slot_id} removed & permanently ignored.")
-                            };
+                            self.status_line = l10n!(
+                                "Star #{slot_id} removed & permanently ignored.",
+                                "Stern #{slot_id} entfernt & dauerhaft ignoriert.",
+                                slot_id = slot_id,
+                            );
                         }
                     });
 
@@ -237,11 +239,13 @@ impl ArgusApp {
                         if sid == slot_id {
                             ui.add_space(4.0);
                             ui.group(|ui| {
-                                ui.small(if is_de() {
-                                    format!("🗺 2D-Seeing-Karte #{sid} ({p}×{p}, {frames} Fr.)")
-                                } else {
-                                    format!("🗺 2D Seeing Map #{sid} ({p}×{p}, {frames} fr.)")
-                                });
+                                ui.small(l10n!(
+                                    "🗺 2D Seeing Map #{sid} ({p}×{p}, {frames} fr.)",
+                                    "🗺 2D-Seeing-Karte #{sid} ({p}×{p}, {frames} Fr.)",
+                                    sid = sid,
+                                    p = p,
+                                    frames = frames,
+                                ));
                                 ui.horizontal(|ui| {
                                     let uv = egui::Rect::from_min_max(
                                         egui::pos2(0.0, 0.0),
@@ -279,17 +283,18 @@ impl ArgusApp {
                 ui.add_space(4.0);
                 ui.group(|ui| {
                     ui.strong(t("📊 Live Star Metrics", "📊 Live-Stern-Messung"));
-                    ui.monospace(if is_de() {
-                        format!(
-                            "Zentrum: ({:.1}, {:.1}) px\nSNR: {:.1} | FWHM: {:.2} px\nSpitze: {:.0} ADU ({:.0}% Sätt.)\nHintergrund: {:.0} ± {:.1} ADU",
-                            m.cx, m.cy, m.snr, m.fwhm_px, m.peak_adu, m.sat_ratio * 100.0, m.bg_adu, m.bg_noise
-                        )
-                    } else {
-                        format!(
-                            "Center: ({:.1}, {:.1}) px\nSNR: {:.1} | FWHM: {:.2} px\nPeak: {:.0} ADU ({:.0}% sat.)\nBackground: {:.0} ± {:.1} ADU",
-                            m.cx, m.cy, m.snr, m.fwhm_px, m.peak_adu, m.sat_ratio * 100.0, m.bg_adu, m.bg_noise
-                        )
-                    });
+                    ui.monospace(l10n!(
+                        "Center: ({:.1}, {:.1}) px\nSNR: {:.1} | FWHM: {:.2} px\nPeak: {:.0} ADU ({:.0}% sat.)\nBackground: {:.0} ± {:.1} ADU",
+                        "Zentrum: ({:.1}, {:.1}) px\nSNR: {:.1} | FWHM: {:.2} px\nSpitze: {:.0} ADU ({:.0}% Sätt.)\nHintergrund: {:.0} ± {:.1} ADU",
+                        m.cx,
+                        m.cy,
+                        m.snr,
+                        m.fwhm_px,
+                        m.peak_adu,
+                        m.sat_ratio * 100.0,
+                        m.bg_adu,
+                        m.bg_noise,
+                    ));
                     if self.inspected_slot_id.is_none() && self.star_scan.is_none() {
                         ui.add_space(4.0);
                         if ui
@@ -330,18 +335,22 @@ impl ArgusApp {
                         let frac = (el / ct.measure_duration_s.max(1.0)).clamp(0.0, 1.0) as f32;
                         ui.add(
                             egui::ProgressBar::new(frac)
-                                .text(if is_de() {
-                                    format!("☄ Messe Vektor: {:.0}/{:.0}s ({} Samples)", el, ct.measure_duration_s, ct.samples.len())
-                                } else {
-                                    format!("☄ Measuring vector: {:.0}/{:.0}s ({} samples)", el, ct.measure_duration_s, ct.samples.len())
-                                })
+                                .text(l10n!(
+                                    "☄ Measuring vector: {:.0}/{:.0}s ({} samples)",
+                                    "☄ Messe Vektor: {:.0}/{:.0}s ({} Samples)",
+                                    el,
+                                    ct.measure_duration_s,
+                                    ct.samples.len(),
+                                ))
                                 .animate(true),
                         );
-                        ui.monospace(if is_de() {
-                            format!("Live-Rate:\nRA  {:+.2} \"/min\nDEC {:+.2} \"/min\nGüte R²: {:.0}%", ct.ra_as_min, ct.dec_as_min, ct.r2 * 100.0)
-                        } else {
-                            format!("Live Rate:\nRA  {:+.2} \"/min\nDEC {:+.2} \"/min\nFit R²: {:.0}%", ct.ra_as_min, ct.dec_as_min, ct.r2 * 100.0)
-                        });
+                        ui.monospace(l10n!(
+                            "Live Rate:\nRA  {:+.2} \"/min\nDEC {:+.2} \"/min\nFit R²: {:.0}%",
+                            "Live-Rate:\nRA  {:+.2} \"/min\nDEC {:+.2} \"/min\nGüte R²: {:.0}%",
+                            ct.ra_as_min,
+                            ct.dec_as_min,
+                            ct.r2 * 100.0,
+                        ));
                         ui.horizontal(|ui| {
                             if ct.samples.len() >= 4
                                 && ui.button(t("⚡ Lock Now", "⚡ Jetzt locken")).clicked()
@@ -363,11 +372,14 @@ impl ArgusApp {
                             "Noisy comet coma is ignored — the 20-star mesh shifts smoothly at the exact comet vector.",
                             "Wackeliges Kometenbild wird ignoriert — das 20-Sterne-Gitter verschiebt sich exakt mit dem Kometen-Vektor.",
                         ));
-                        ui.monospace(if is_de() {
-                            format!("RA-Rate:  {:+.2} \"/min\nDEC-Rate: {:+.2} \"/min\nTempo:    {:.2} \"/min | R² {:.0}%", ct.ra_as_min, ct.dec_as_min, ct.ra_as_min.hypot(ct.dec_as_min), ct.r2 * 100.0)
-                        } else {
-                            format!("RA Rate:  {:+.2} \"/min\nDEC Rate: {:+.2} \"/min\nSpeed:    {:.2} \"/min | R² {:.0}%", ct.ra_as_min, ct.dec_as_min, ct.ra_as_min.hypot(ct.dec_as_min), ct.r2 * 100.0)
-                        });
+                        ui.monospace(l10n!(
+                            "RA Rate:  {:+.2} \"/min\nDEC Rate: {:+.2} \"/min\nSpeed:    {:.2} \"/min | R² {:.0}%",
+                            "RA-Rate:  {:+.2} \"/min\nDEC-Rate: {:+.2} \"/min\nTempo:    {:.2} \"/min | R² {:.0}%",
+                            ct.ra_as_min,
+                            ct.dec_as_min,
+                            ct.ra_as_min.hypot(ct.dec_as_min),
+                            ct.r2 * 100.0,
+                        ));
                         if ui
                             .add(
                                 egui::Button::new(t("⏹ Stop Comet Vector Tracking", "⏹ Kometen-Nachführung stoppen"))
@@ -402,11 +414,13 @@ impl ArgusApp {
                         );
                         ui.colored_label(
                             egui::Color32::from_rgb(255, 185, 85),
-                            if is_de() {
-                                format!("△ Proaktiv erkannt: RA {:+.1} / DEC {:+.1}\"/min (R² {:.0}%)", ra_m, dec_m, tr.r2 * 100.0)
-                            } else {
-                                format!("△ Auto-detected drift: RA {:+.1} / DEC {:+.1}\"/min (R² {:.0}%)", ra_m, dec_m, tr.r2 * 100.0)
-                            },
+                            l10n!(
+                                "△ Auto-detected drift: RA {:+.1} / DEC {:+.1}\"/min (R² {:.0}%)",
+                                "△ Proaktiv erkannt: RA {:+.1} / DEC {:+.1}\"/min (R² {:.0}%)",
+                                ra_m,
+                                dec_m,
+                                tr.r2 * 100.0,
+                            ),
                         );
                         if ui
                             .add(
@@ -433,11 +447,12 @@ impl ArgusApp {
                                 dec_as_min: dec_m.clamp(-180.0, 180.0),
                                 r2: tr.r2,
                             });
-                            self.status_line = if is_de() {
-                                format!("☄ Sofort auf erkannten Kometen-Vektor gelockt: RA {:+.1}, DEC {:+.1}\"/min", ra_m, dec_m)
-                            } else {
-                                format!("☄ Locked immediately onto comet vector: RA {:+.1}, DEC {:+.1}\"/min", ra_m, dec_m)
-                            };
+                            self.status_line = l10n!(
+                                "☄ Locked immediately onto comet vector: RA {:+.1}, DEC {:+.1}\"/min",
+                                "☄ Sofort auf erkannten Kometen-Vektor gelockt: RA {:+.1}, DEC {:+.1}\"/min",
+                                ra_m,
+                                dec_m,
+                            );
                         }
                     }
                     ui.horizontal(|ui| {
@@ -477,11 +492,12 @@ impl ArgusApp {
                             dec_as_min: 0.0,
                             r2: 0.0,
                         });
-                        self.status_line = if is_de() {
-                            format!("☄ Messe Kometen-Vektor bei ({ix:.0}, {iy:.0}) gegen Sternen-Gitter...")
-                        } else {
-                            format!("☄ Measuring comet vector at ({ix:.0}, {iy:.0}) against star mesh...")
-                        };
+                        self.status_line = l10n!(
+                            "☄ Measuring comet vector at ({ix:.0}, {iy:.0}) against star mesh...",
+                            "☄ Messe Kometen-Vektor bei ({ix:.0}, {iy:.0}) gegen Sternen-Gitter...",
+                            ix = ix,
+                            iy = iy,
+                        );
                     }
                 }
 
@@ -535,11 +551,12 @@ impl ArgusApp {
                                 ra_hours: target_ra_h,
                                 dec_deg: target_dec_d,
                             });
-                            self.status_line = if is_de() {
-                                format!("🎯 Zentriere Objekt in Hauptoptik (RA {target_ra_h:.3}h, Dec {target_dec_d:+.2}°)...")
-                            } else {
-                                format!("🎯 Centering object in main scope (RA {target_ra_h:.3}h, Dec {target_dec_d:+.2}°)...")
-                            };
+                            self.status_line = l10n!(
+                                "🎯 Centering object in main scope (RA {target_ra_h:.3}h, Dec {target_dec_d:+.2}°)...",
+                                "🎯 Zentriere Objekt in Hauptoptik (RA {target_ra_h:.3}h, Dec {target_dec_d:+.2}°)...",
+                                target_ra_h = target_ra_h,
+                                target_dec_d = target_dec_d,
+                            );
                         }
                     }
                     if ui
@@ -552,11 +569,12 @@ impl ArgusApp {
                         self.cfg.guiding.boresight_ra_as = obj_ra_as;
                         self.cfg.guiding.boresight_dec_as = obj_dec_as;
                         self.save_config();
-                        self.status_line = if is_de() {
-                            format!("📐 Boresight gespeichert: RA {:+.1}\", DEC {:+.1}\"", obj_ra_as, obj_dec_as)
-                        } else {
-                            format!("📐 Boresight saved: RA {:+.1}\", DEC {:+.1}\"", obj_ra_as, obj_dec_as)
-                        };
+                        self.status_line = l10n!(
+                            "📐 Boresight saved: RA {:+.1}\", DEC {:+.1}\"",
+                            "📐 Boresight gespeichert: RA {:+.1}\", DEC {:+.1}\"",
+                            obj_ra_as,
+                            obj_dec_as,
+                        );
                     }
                 }
             });

@@ -1,7 +1,7 @@
 //! Hilfe-Tab: durchsuchbare FAQ (EN/DE), Neustart der Willkommens-Tour, Links.
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{active_slot, t};
 use eframe::egui::{self, Color32, RichText};
 
 /// Eine Frage mit Antwort, jeweils (Englisch, Deutsch).
@@ -163,8 +163,8 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Does Argus keep the calibration between sessions?", "Behält Argus die Kalibrierung zwischen Sitzungen?"),
                 a: (
-                    "Argus saves every calibration to calibration.toml in its data directory and compares the next one with it. Below the Wizard you can enable 'Restore the last calibration at startup'; Argus then uses it as long as focal length, pixel size and binning are unchanged. After each calibration Argus checks the result like PHD2 does: too little star motion, axes not perpendicular, RA and DEC rates that do not fit the declination, and large changes against the last calibration. Findings appear in the sidebar.",
-                    "Argus speichert jede Kalibrierung in calibration.toml im Datenverzeichnis und vergleicht die nächste damit. Unter dem Assistenten lässt sich „Letzte Kalibrierung beim Start wiederherstellen“ einschalten; Argus nutzt sie dann, solange Brennweite, Pixelgröße und Binning gleich sind. Nach jeder Kalibrierung prüft Argus das Ergebnis wie PHD2: zu wenig Sternbewegung, nicht rechtwinklige Achsen, RA- und DEC-Raten, die nicht zur Deklination passen, und große Änderungen gegenüber der letzten Kalibrierung. Befunde erscheinen in der Seitenleiste.",
+                    "Argus saves every calibration to calibration.toml in the folder of the active equipment profile and compares the next one with it. Below the Wizard you can enable 'Restore the last calibration at startup'; Argus then uses it as long as focal length, pixel size and binning are unchanged. After each calibration Argus checks the result like PHD2 does: too little star motion, axes not perpendicular, RA and DEC rates that do not fit the declination, and large changes against the last calibration. Findings appear in the sidebar.",
+                    "Argus speichert jede Kalibrierung in calibration.toml im Ordner des aktiven Ausrüstungsprofils und vergleicht die nächste damit. Unter dem Assistenten lässt sich „Letzte Kalibrierung beim Start wiederherstellen“ einschalten; Argus nutzt sie dann, solange Brennweite, Pixelgröße und Binning gleich sind. Nach jeder Kalibrierung prüft Argus das Ergebnis wie PHD2: zu wenig Sternbewegung, nicht rechtwinklige Achsen, RA- und DEC-Raten, die nicht zur Deklination passen, und große Änderungen gegenüber der letzten Kalibrierung. Befunde erscheinen in der Seitenleiste.",
                 ),
             },
             Faq {
@@ -172,6 +172,26 @@ const FAQ: &[FaqSection] = &[
                 a: (
                     "It sits below the Wizard and works like the one in PHD2. While guiding, it pauses the guide pulses for one to a few minutes and measures how the star moves on its own: seeing per frame, DEC drift with the polar alignment error, RA periodic error and the averaging time at which the scatter is smallest. It then recommends a min-move and a DEC direction mode and applies them on request.",
                     "Er liegt unter dem Assistenten und arbeitet wie der in PHD2. Während des Guidings pausiert er die Guide-Pulse für eine bis einige Minuten und misst, wie sich der Stern von selbst bewegt: Seeing pro Bild, DEC-Drift mit dem Polfehler, den periodischen Fehler in RA und die Mittelungszeit, bei der die Streuung am kleinsten ist. Danach empfiehlt er Min-Move und DEC-Richtungsmodus und übernimmt sie auf Wunsch.",
+                ),
+            },
+            Faq {
+                q: (
+                    "How do I polar align with Argus?",
+                    "Wie richte ich mit Argus auf den Pol aus?",
+                ),
+                a: (
+                    "With the drift method below the Guiding Assistant in the Calibration tab. It needs no view of the pole and no plate solving. While guiding, Argus pauses only the DEC pulses and measures how fast the star drifts in declination. Near the meridian that shows the azimuth error, about 3 hours east or west the altitude error; two positions give both, with direction and amount for each knob. After turning the knobs, clear the measurements and measure again. Tools with plate solving (N.I.N.A., SharpCap) are faster and show the change live; the drift method works with any guide camera.",
+                    "Mit der Drift-Methode unter dem Guiding-Assistenten im Tab Kalibrierung. Sie braucht weder Sicht auf den Pol noch Plate-Solving. Während des Guidings pausiert Argus nur die DEC-Pulse und misst, wie schnell der Stern in Deklination wegläuft. Nahe dem Meridian zeigt das den Azimutfehler, etwa 3 Stunden östlich oder westlich den Höhenfehler; zwei Positionen ergeben beide, mit Richtung und Betrag für jede Schraube. Nach dem Drehen die Messungen löschen und neu messen. Werkzeuge mit Plate-Solving (N.I.N.A., SharpCap) sind schneller und zeigen die Änderung live; die Drift-Methode funktioniert mit jeder Guide-Kamera.",
+                ),
+            },
+            Faq {
+                q: (
+                    "Argus asks about a crash report at startup. What is sent?",
+                    "Argus fragt beim Start nach einem Absturzbericht. Was wird gesendet?",
+                ),
+                a: (
+                    "Argus notes when it starts and removes the note when it closes normally. If the note is still there at the next start, the last session ended without a normal exit (crash, frozen driver, power cut, ended in the task manager), and Argus offers to send a short report: Argus version, operating system, the error report if there is one, and the end of the session log. User name, computer name, home folder and IP addresses are removed first; click \"Show exactly what is sent\" to read it. Nothing is sent unless you click Send. The full logs stay in the logs folder.",
+                    "Argus vermerkt beim Start, dass es läuft, und entfernt den Vermerk beim normalen Beenden. Ist er beim nächsten Start noch da, endete die letzte Sitzung ohne normales Beenden (Absturz, hängender Treiber, Stromausfall, im Task-Manager beendet), und Argus bietet an, einen kurzen Bericht zu senden: Argus-Version, Betriebssystem, den Fehlerbericht, falls vorhanden, und das Ende des Session-Logs. Benutzername, Rechnername, Benutzerordner und IP-Adressen werden vorher entfernt; mit \"Genau anzeigen, was gesendet wird\" lässt sich alles lesen. Gesendet wird nur, wenn du auf Senden klickst. Die vollständigen Logs bleiben im Ordner logs.",
                 ),
             },
             Faq {
@@ -281,15 +301,22 @@ const FAQ: &[FaqSection] = &[
             Faq {
                 q: ("Where does Argus store its files?", "Wo speichert Argus seine Dateien?"),
                 a: (
-                    "Windows: next to argus.exe if that folder is writable, otherwise in %LOCALAPPDATA%\\Argus.\nLinux: ~/.local/share/argus\nmacOS: ~/Library/Application Support/Argus\nInside you find config.toml (settings), models (AI models), mounts (mount profiles and dark library) and logs (guide logs, session log, diagnostics).",
-                    "Windows: neben argus.exe, wenn der Ordner beschreibbar ist, sonst in %LOCALAPPDATA%\\Argus.\nLinux: ~/.local/share/argus\nmacOS: ~/Library/Application Support/Argus\nDarin liegen config.toml (Einstellungen), models (KI-Modelle), mounts (Montierungsprofile und Dark-Bibliothek) und logs (Guide-Logs, Sitzungslog, Diagnosen).",
+                    "Windows: next to argus.exe if that folder is writable, otherwise in %LOCALAPPDATA%\\Argus.\nLinux: ~/.local/share/argus\nmacOS: ~/Library/Application Support/Argus\nInside you find config.toml (settings of the active profile and global settings), profiles (one folder per equipment profile with profile.toml, calibration.toml and the dark library), models (AI models), mounts (mount profiles) and logs (guide logs, session log, diagnostics).",
+                    "Windows: neben argus.exe, wenn der Ordner beschreibbar ist, sonst in %LOCALAPPDATA%\\Argus.\nLinux: ~/.local/share/argus\nmacOS: ~/Library/Application Support/Argus\nDarin liegen config.toml (Einstellungen des aktiven Profils und globale Einstellungen), profiles (ein Ordner pro Ausrüstungsprofil mit profile.toml, calibration.toml und der Dark-Bibliothek), models (KI-Modelle), mounts (Montierungsprofile) und logs (Guide-Logs, Sitzungslog, Diagnosen).",
+                ),
+            },
+            Faq {
+                q: ("How do equipment profiles work?", "Wie funktionieren Ausrüstungsprofile?"),
+                a: (
+                    "Under Settings, each profile holds one complete setup: camera, mount, optics, guiding settings, calibration and dark library. Language, theme, AI model and cloud settings apply to all profiles. A new profile is either a copy of the current settings or starts with default values, in both cases without calibration and darks. Switching restarts Argus so that everything is loaded cleanly; stop the loop and guiding first. The active profile is shown in the top bar. On the first start with profiles, Argus creates the profile \"Default\" from your previous settings and moves calibration and darks there.",
+                    "Unter Einstellungen enthält jedes Profil ein komplettes Setup: Kamera, Montierung, Optik, Guiding-Einstellungen, Kalibrierung und Dark-Bibliothek. Sprache, Farbschema, KI-Modell und Cloud-Einstellungen gelten für alle Profile. Ein neues Profil ist entweder eine Kopie der aktuellen Einstellungen oder beginnt mit Standardwerten, in beiden Fällen ohne Kalibrierung und Darks. Ein Wechsel startet Argus neu, damit alles sauber geladen wird; vorher Belichtungsschleife und Guiding beenden. Das aktive Profil steht in der Kopfzeile. Beim ersten Start mit Profilen legt Argus aus den bisherigen Einstellungen das Profil \"Default\" an und verschiebt Kalibrierung und Darks dorthin.",
                 ),
             },
             Faq {
                 q: ("How do I reset all settings?", "Wie setze ich alle Einstellungen zurück?"),
                 a: (
-                    "Close Argus and delete config.toml in the data directory. On the next start Argus begins fresh, including the welcome tour. Models, dark library and logs are kept.",
-                    "Argus schließen und config.toml im Datenverzeichnis löschen. Beim nächsten Start beginnt Argus frisch, inklusive Willkommens-Tour. Modelle, Dark-Bibliothek und Logs bleiben erhalten.",
+                    "Close Argus and delete config.toml and the profiles folder in the data directory. On the next start Argus begins fresh, including the welcome tour. Models, mount profiles and logs are kept. If you delete only config.toml, Argus keeps your equipment profiles and starts with the first one.",
+                    "Argus schließen und config.toml sowie den Ordner profiles im Datenverzeichnis löschen. Beim nächsten Start beginnt Argus frisch, inklusive Willkommens-Tour. Modelle, Montierungsprofile und Logs bleiben erhalten. Wer nur config.toml löscht, behält die Ausrüstungsprofile; Argus startet dann mit dem ersten.",
                 ),
             },
             Faq {
@@ -344,8 +371,8 @@ impl ArgusApp {
         ui.separator();
 
         let query = self.help_query.trim().to_lowercase();
-        let de = is_de();
-        let pick = |p: (&'static str, &'static str)| if de { p.1 } else { p.0 };
+        let lang = active_slot();
+        let pick = |p: (&'static str, &'static str)| t(p.0, p.1);
         let mut any_hit = false;
 
         egui::ScrollArea::vertical()
@@ -378,7 +405,7 @@ impl ArgusApp {
                     for (qi, faq) in hits {
                         // Sprache in der ID, damit der Auf/Zu-Zustand beim Umschalten sauber bleibt;
                         // Suchtreffer werden automatisch aufgeklappt
-                        let id = ui.make_persistent_id(("help_faq", si, qi, de, !query.is_empty()));
+                        let id = ui.make_persistent_id(("help_faq", si, qi, lang, !query.is_empty()));
                         egui::collapsing_header::CollapsingState::load_with_default_open(
                             ui.ctx(),
                             id,

@@ -1052,8 +1052,7 @@ pub fn initial_window_icon() -> Arc<egui::IconData> {
     Arc::new(render_taskbar_icon(TaskbarIconKey::Standby, 64))
 }
 
-/// Erzeugt das offene Argus-Auge als RGBA-Puffer in beliebiger Größe (z. B. für `.ico`-Export).
-#[allow(dead_code)]
+/// Erzeugt das offene Argus-Auge als RGBA-Puffer in beliebiger Größe (Startbildschirm, `.ico`-Export).
 pub fn render_open_eye_rgba(size: u32) -> Vec<u8> {
     render_taskbar_icon(TaskbarIconKey::Guiding, size).rgba
 }

@@ -5,6 +5,10 @@ use argus::{config, ui, updater};
 
 use eframe::egui;
 
+/// Zählt den Rust-Heap für die Speicheranzeige im Performance-Tab.
+#[global_allocator]
+static ALLOC: argus::memstat::CountingAlloc = argus::memstat::CountingAlloc;
+
 /// Prüft, ob ein Verzeichnis wirklich beschreibbar ist (schützt gegen `Program Files`,
 /// `System32` oder schreibgeschützte Ordner mit `os error 5 / Zugriff verweigert`).
 #[cfg(windows)]
@@ -103,9 +107,14 @@ fn init_data_dir() {
 }
 
 fn main() -> anyhow::Result<()> {
+    argus::memstat::startup_mark(argus::memstat::StartupStep::ProcessStart);
     init_data_dir();
+    // Rust-Abstürze mit Backtrace in logs/crash_*.txt festhalten (Release hat kein Konsolenfenster)
+    argus::crash_guard::install_panic_hook();
     // Nach einem Update: auf das Ende der alten Instanz warten und Reste aufräumen
     updater::on_startup();
+    // Startmarkierung: bleibt sie nach einem Absturz liegen, fragt Argus beim nächsten Start nach
+    argus::crash_guard::on_startup();
 
     let first_run = !std::path::Path::new("config.toml").exists();
     let mut cfg = config::AppConfig::load_or_default("config.toml")?;
@@ -128,11 +137,15 @@ fn main() -> anyhow::Result<()> {
         "Argus",
         options,
         Box::new(move |cc| {
+            argus::memstat::startup_mark(argus::memstat::StartupStep::Window);
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             ui::icons::install(&cc.egui_ctx);
             ui::theme::install(&cc.egui_ctx);
             ui::theme::apply(cfg.theme);
-            Ok(Box::new(ui::ArgusApp::new(cfg)))
+            argus::memstat::startup_mark(argus::memstat::StartupStep::FontsTheme);
+            let app = ui::ArgusApp::new(cfg);
+            argus::memstat::startup_mark(argus::memstat::StartupStep::AppInit);
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))?;

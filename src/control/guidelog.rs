@@ -123,7 +123,7 @@ impl Phd2GuideLogger {
             .create(true)
             .append(true)
             .open(&path)
-            .with_context(|| format!("Konnte PHD2-GuideLog nicht öffnen: {}", path.display()))?;
+            .with_context(|| crate::ui::i18n::l10n!("Could not open PHD2 guide log: {}", "Konnte PHD2-GuideLog nicht öffnen: {}", path.display()))?;
         writeln!(
             f,
             "PHD2 version 2.6.11 [Argus AI Autoguider], Log version 2.5. Log enabled at {ts_human}\n"

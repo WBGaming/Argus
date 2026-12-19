@@ -2,7 +2,7 @@
 //! installieren, Neustart. Netzwerk und Installation nur nach Klick.
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::updater::{
     CheckOutcome, InstallBlock, KeyRole, RELEASES_PAGE, restart_into_new_version, spawn_check,
     spawn_install,
@@ -32,7 +32,7 @@ impl ArgusApp {
             self.save_config();
             crate::ui::helpers::append_session_log(
                 "WARN",
-                "Update-Schlüssel per Recovery-Signatur gesperrt.",
+                "Update key revoked by recovery signature.",
             );
         }
     }
@@ -117,11 +117,11 @@ impl ArgusApp {
         if let Some(ref v) = snap.installed_version {
             ui.colored_label(
                 OK_COL,
-                if is_de() {
-                    format!("✓ Version {v} ist installiert und startet beim nächsten Programmstart.")
-                } else {
-                    format!("✓ Version {v} is installed and starts with the next launch.")
-                },
+                l10n!(
+                    "✓ Version {v} is installed and starts with the next launch.",
+                    "✓ Version {v} ist installiert und startet beim nächsten Programmstart.",
+                    v = v,
+                ),
             );
             let restart = ui
                 .add_enabled(!busy, egui::Button::new(t("🔄 Restart now", "🔄 Jetzt neu starten")))
@@ -155,21 +155,22 @@ impl ArgusApp {
             Some(CheckOutcome::UpToDate { ref latest }) => {
                 ui.colored_label(
                     OK_COL,
-                    if is_de() {
-                        format!("✓ Aktuell (neuestes Release: v{latest})")
-                    } else {
-                        format!("✓ Up to date (latest release: v{latest})")
-                    },
+                    l10n!(
+                        "✓ Up to date (latest release: v{latest})",
+                        "✓ Aktuell (neuestes Release: v{latest})",
+                        latest = latest,
+                    ),
                 );
             }
             Some(CheckOutcome::Available(ref u)) => {
                 ui.colored_label(
                     WARN_COL,
-                    if is_de() {
-                        format!("Neue Version verfügbar: v{} ({})", u.version, u.tag)
-                    } else {
-                        format!("New version available: v{} ({})", u.version, u.tag)
-                    },
+                    l10n!(
+                        "New version available: v{} ({})",
+                        "Neue Version verfügbar: v{} ({})",
+                        u.version,
+                        u.tag,
+                    ),
                 );
                 ui.hyperlink_to(t("Release notes on GitHub", "Versionshinweise auf GitHub"), &u.page_url);
                 if !u.notes.trim().is_empty() {
@@ -201,11 +202,11 @@ impl ArgusApp {
                         } else if ui
                             .add_enabled(
                                 !busy,
-                                egui::Button::new(if is_de() {
-                                    format!("⬇ v{} herunterladen und installieren", u.version)
-                                } else {
-                                    format!("⬇ Download and install v{}", u.version)
-                                }),
+                                egui::Button::new(l10n!(
+                                    "⬇ Download and install v{}",
+                                    "⬇ v{} herunterladen und installieren",
+                                    u.version,
+                                )),
                             )
                             .on_hover_text(t(
                                 "Replaces only argus.exe. Settings, models, darks, logs and training data stay untouched.",
@@ -232,58 +233,56 @@ impl ArgusApp {
 }
 
 fn install_block_text(block: &InstallBlock) -> (egui::Color32, String) {
-    let de = is_de();
-    let s = |en: &str, de_s: &str| if de { de_s.to_string() } else { en.to_string() };
     match block {
         InstallBlock::PlatformManual => {
             let msg = if cfg!(target_os = "macos") {
-                s(
+                t(
                     "Download the new .dmg from the release page.",
                     "Lade die neue .dmg von der Release-Seite.",
-                )
+                ).to_string()
             } else {
-                s(
+                t(
                     "Debian/Ubuntu/Raspberry Pi: sudo apt update && sudo apt upgrade argus. AppImage: download the new file from the release page.",
                     "Debian/Ubuntu/Raspberry Pi: sudo apt update && sudo apt upgrade argus. AppImage: neue Datei von der Release-Seite laden.",
-                )
+                ).to_string()
             };
             (DIM_COL, msg)
         }
         InstallBlock::NoTrustedKeys => (
             DIM_COL,
-            s(
+            t(
                 "This build cannot install updates itself yet. Please download manually.",
                 "Dieser Build kann Updates noch nicht selbst installieren. Bitte manuell laden.",
-            ),
+            ).to_string(),
         ),
         InstallBlock::NotWritable => (
             WARN_COL,
-            s(
+            t(
                 "The Argus folder is not writable (e.g. inside Program Files). Download manually or move Argus to a user folder.",
                 "Der Argus-Ordner ist nicht beschreibbar (z. B. unter Programme). Manuell laden oder Argus in einen Benutzerordner verschieben.",
-            ),
+            ).to_string(),
         ),
         InstallBlock::DevBuild => (
             DIM_COL,
-            s(
+            t(
                 "Development build from source: update via git and cargo.",
                 "Entwicklungs-Build aus dem Quellcode: Update über git und cargo.",
-            ),
+            ).to_string(),
         ),
         InstallBlock::MissingSignature => (
             WARN_COL,
-            s(
+            t(
                 "This release has no signed update package. Download manually.",
                 "Dieses Release hat kein signiertes Update-Paket. Bitte manuell laden.",
-            ),
+            ).to_string(),
         ),
         InstallBlock::BadSignature(e) => (
             ERR_COL,
-            if de {
-                format!("Signaturprüfung FEHLGESCHLAGEN, es wird nichts installiert: {e}. Bitte melden.")
-            } else {
-                format!("Signature check FAILED, nothing will be installed: {e}. Please report this.")
-            },
+            l10n!(
+                "Signature check FAILED, nothing will be installed: {e}. Please report this.",
+                "Signaturprüfung FEHLGESCHLAGEN, es wird nichts installiert: {e}. Bitte melden.",
+                e = e
+            ),
         ),
     }
 }

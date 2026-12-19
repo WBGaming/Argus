@@ -33,7 +33,16 @@ pub fn apply(theme: UiTheme) {
 /// Plugin einmal beim Start registrieren.
 pub fn install(ctx: &egui::Context) {
     ctx.add_plugin(NightRedFilter);
+    // egui setzt kleine Schrift auf 9 pt (Fließtext 12.5 pt); nachts am Laptop ist das kaum lesbar
+    ctx.all_styles_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(SMALL_TEXT_PT));
+    });
 }
+
+/// Größe der kleinen Schrift (Hinweise, Einheiten, Nebenzeilen).
+const SMALL_TEXT_PT: f32 = 11.0;
 
 /// Bildet eine Farbe auf Rot gleicher Helligkeit ab. Color32 ist vormultipliziert; die
 /// Helligkeit ist linear in den Kanälen, Alpha bleibt.

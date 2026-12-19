@@ -5,7 +5,7 @@
 use crate::hardware::MountProtocol;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use std::time::{Duration, Instant};
 
 /// Höchstzahl automatischer Neuverbindungen pro Ausfall.
@@ -79,10 +79,13 @@ impl AutoReconnect {
 fn attempt_note(attempt: u32) -> String {
     if attempt == 0 {
         String::new()
-    } else if is_de() {
-        format!(" (Versuch {attempt}/{MAX_RECONNECT_ATTEMPTS})")
     } else {
-        format!(" (attempt {attempt}/{MAX_RECONNECT_ATTEMPTS})")
+        l10n!(
+            " (attempt {attempt}/{max})",
+            " (Versuch {attempt}/{max})",
+            attempt = attempt,
+            max = MAX_RECONNECT_ATTEMPTS,
+        )
     }
 }
 
@@ -98,11 +101,12 @@ impl ArgusApp {
         }
         // Kalibrierung lässt sich nicht über eine Lücke fortsetzen
         self.wizard.abort();
-        let msg = if is_de() {
-            format!("Kamera antwortet nicht ({reason}). Automatisches Neuverbinden, bis zu {MAX_RECONNECT_ATTEMPTS} Versuche...")
-        } else {
-            format!("Camera not responding ({reason}). Reconnecting automatically, up to {MAX_RECONNECT_ATTEMPTS} attempts...")
-        };
+        let msg = l10n!(
+            "Camera not responding ({reason}). Reconnecting automatically, up to {max} attempts...",
+            "Kamera antwortet nicht ({reason}). Automatisches Neuverbinden, bis zu {max} Versuche...",
+            reason = reason,
+            max = MAX_RECONNECT_ATTEMPTS,
+        );
         append_session_log("WARN", &msg);
         self.status_line = format!("⚠ {msg}");
         self.cam_reconnect = Some(AutoReconnect::new(
@@ -122,11 +126,12 @@ impl ArgusApp {
         if self.mount_reconnect.is_some() {
             return true;
         }
-        let msg = if is_de() {
-            format!("Montierung antwortet nicht ({reason}). Automatisches Neuverbinden, bis zu {MAX_RECONNECT_ATTEMPTS} Versuche...")
-        } else {
-            format!("Mount not responding ({reason}). Reconnecting automatically, up to {MAX_RECONNECT_ATTEMPTS} attempts...")
-        };
+        let msg = l10n!(
+            "Mount not responding ({reason}). Reconnecting automatically, up to {max} attempts...",
+            "Montierung antwortet nicht ({reason}). Automatisches Neuverbinden, bis zu {max} Versuche...",
+            reason = reason,
+            max = MAX_RECONNECT_ATTEMPTS,
+        );
         append_session_log("WARN", &msg);
         self.status_line = format!("⚠ {msg}");
         self.mount_reconnect = Some(AutoReconnect::new(Instant::now(), reason, false, self.orchestrator.active));
@@ -205,19 +210,21 @@ impl ArgusApp {
                 ReconnectAction::None => {}
                 ReconnectAction::Try(n) => {
                     self.reconnect_camera();
-                    self.status_line = if is_de() {
-                        format!("Kamera: Neuverbindung {n}/{MAX_RECONNECT_ATTEMPTS}...")
-                    } else {
-                        format!("Camera: reconnect {n}/{MAX_RECONNECT_ATTEMPTS}...")
-                    };
+                    self.status_line = l10n!(
+                        "Camera: reconnect {n}/{max}...",
+                        "Kamera: Neuverbindung {n}/{max}...",
+                        n = n,
+                        max = MAX_RECONNECT_ATTEMPTS,
+                    );
                 }
                 ReconnectAction::GiveUp => {
                     let reason = rc.reason.clone();
-                    let msg = if is_de() {
-                        format!("Kamera antwortet nicht ({reason}), {MAX_RECONNECT_ATTEMPTS} Neuverbindungen gescheitert. Guiding gestoppt.")
-                    } else {
-                        format!("Camera not responding ({reason}), {MAX_RECONNECT_ATTEMPTS} reconnects failed. Guiding stopped.")
-                    };
+                    let msg = l10n!(
+                        "Camera not responding ({reason}), {max} reconnects failed. Guiding stopped.",
+                        "Kamera antwortet nicht ({reason}), {max} Neuverbindungen gescheitert. Guiding gestoppt.",
+                        reason = reason,
+                        max = MAX_RECONNECT_ATTEMPTS,
+                    );
                     self.enter_camera_error_state(msg);
                     self.cam_watchdog_tripped = true;
                 }
@@ -229,11 +236,12 @@ impl ArgusApp {
                 ReconnectAction::None => {}
                 ReconnectAction::Try(n) => {
                     self.reconnect_mount();
-                    self.status_line = if is_de() {
-                        format!("Montierung: Neuverbindung {n}/{MAX_RECONNECT_ATTEMPTS}...")
-                    } else {
-                        format!("Mount: reconnect {n}/{MAX_RECONNECT_ATTEMPTS}...")
-                    };
+                    self.status_line = l10n!(
+                        "Mount: reconnect {n}/{max}...",
+                        "Montierung: Neuverbindung {n}/{max}...",
+                        n = n,
+                        max = MAX_RECONNECT_ATTEMPTS,
+                    );
                 }
                 ReconnectAction::GiveUp => {
                     let reason = rc.reason.clone();
@@ -244,11 +252,12 @@ impl ArgusApp {
                         self.phd2_logger.end_session();
                         self.reset_temporal_state();
                     }
-                    let msg = if is_de() {
-                        format!("Montierung antwortet nicht ({reason}), {MAX_RECONNECT_ATTEMPTS} Neuverbindungen gescheitert. Guiding gestoppt.")
-                    } else {
-                        format!("Mount not responding ({reason}), {MAX_RECONNECT_ATTEMPTS} reconnects failed. Guiding stopped.")
-                    };
+                    let msg = l10n!(
+                        "Mount not responding ({reason}), {max} reconnects failed. Guiding stopped.",
+                        "Montierung antwortet nicht ({reason}), {max} Neuverbindungen gescheitert. Guiding gestoppt.",
+                        reason = reason,
+                        max = MAX_RECONNECT_ATTEMPTS,
+                    );
                     append_session_log("ERROR", &msg);
                     self.last_error = Some(msg);
                     self.mount_watchdog_tripped = true;

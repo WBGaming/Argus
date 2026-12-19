@@ -2,7 +2,7 @@
 
 use crate::control::kalman::DecGuideMode;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -26,11 +26,12 @@ impl ArgusApp {
         ui.horizontal(|ui| {
             ui.colored_label(
                 pa_col,
-                if is_de() {
-                    format!("Live DEC-Polardrift: {:+.2}\"/min  |  Mindest-Polfehler: ~{:.1}'", live_drift, live_pa)
-                } else {
-                    format!("Live DEC polar drift: {:+.2}\"/min  |  Min polar error: ~{:.1}'", live_drift, live_pa)
-                },
+                l10n!(
+                    "Live DEC polar drift: {:+.2}\"/min  |  Min polar error: ~{:.1}'",
+                    "Live DEC-Polardrift: {:+.2}\"/min  |  Mindest-Polfehler: ~{:.1}'",
+                    live_drift,
+                    live_pa,
+                ),
             );
             if rec_mode != self.controller.params.dec_guide_mode
                 && rec_mode != DecGuideMode::Both

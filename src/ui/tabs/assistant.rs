@@ -5,7 +5,7 @@ use crate::control::assistant::{GuidingAssistant, MAX_DURATION_S, MIN_DURATION_S
 use crate::control::kalman::DecGuideMode;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 fn dec_mode_text(m: DecGuideMode) -> &'static str {
@@ -36,14 +36,9 @@ impl ArgusApp {
     }
 
     pub(in crate::ui) fn show_guiding_assistant(&mut self, ui: &mut egui::Ui) {
-        // Guiding wurde beendet: Messung auswerten, statt eine Lücke mitzumessen
-        if self.assistant.is_some() && !self.orchestrator.active {
-            self.finish_assistant();
-        }
-
         ui.add_space(8.0);
         ui.group(|ui| {
-            ui.strong("Guiding Assistant");
+            ui.strong(t("Guiding Assistant", "Guiding-Assistent"));
             ui.small(t(
                 "Measures the free star motion for a few minutes while guide pulses are paused (like PHD2): seeing, polar drift and periodic error, then recommends settings.",
                 "Misst einige Minuten die freie Sternbewegung bei pausierten Guide-Pulsen (wie PHD2): Seeing, Polardrift und Periodenfehler, und empfiehlt danach Einstellungen.",
@@ -54,11 +49,12 @@ impl ArgusApp {
                 let d = ga.duration_s();
                 ui.add(
                     egui::ProgressBar::new((d / MIN_DURATION_S).clamp(0.0, 1.0) as f32)
-                        .text(if is_de() {
-                            format!("{d:.0} s gemessen ({} Bilder), Pulse pausiert", ga.frames())
-                        } else {
-                            format!("{d:.0} s measured ({} frames), pulses paused", ga.frames())
-                        })
+                        .text(l10n!(
+                            "{d:.0} s measured ({} frames), pulses paused",
+                            "{d:.0} s gemessen ({} Bilder), Pulse pausiert",
+                            ga.frames(),
+                            d = d,
+                        ))
                         .animate(true),
                 );
                 ui.horizontal(|ui| {
@@ -76,15 +72,16 @@ impl ArgusApp {
                         self.corrector.reset();
                     }
                 });
-                ui.small(if is_de() {
-                    format!("Endet spätestens nach {:.0} Minuten von selbst.", MAX_DURATION_S / 60.0)
-                } else {
-                    format!("Stops by itself after {:.0} minutes at the latest.", MAX_DURATION_S / 60.0)
-                });
+                ui.small(l10n!(
+                    "Stops by itself after {:.0} minutes at the latest.",
+                    "Endet spätestens nach {:.0} Minuten von selbst.",
+                    MAX_DURATION_S / 60.0,
+                ));
             } else {
                 let ready = self.orchestrator.active
                     && self.calib_matrix.valid
                     && self.quick_cal.is_none()
+                    && self.polar_run.is_none()
                     && !self.paused;
                 ui.add_enabled_ui(ready, |ui| {
                     if ui.button(t("Start measurement", "Messung starten")).clicked() {
@@ -95,8 +92,8 @@ impl ArgusApp {
                 });
                 if !ready {
                     ui.small(t(
-                        "Requires active guiding with a valid calibration.",
-                        "Setzt laufendes Guiding mit gültiger Kalibrierung voraus.",
+                        "Requires active guiding with a valid calibration and no running polar drift measurement.",
+                        "Setzt laufendes Guiding mit gültiger Kalibrierung und ohne laufende Polardrift-Messung voraus.",
                     ));
                 }
             }
@@ -132,36 +129,22 @@ impl ArgusApp {
                 });
 
                 ui.add_space(4.0);
-                ui.label(if is_de() {
-                    format!(
-                        "Empfehlung: Min-Move {:.2}\" (jetzt {:.2}\"), DEC {} (jetzt {}).",
-                        r.rec_min_move_as,
-                        self.controller.params.min_move_arcsec,
-                        dec_mode_text(r.rec_dec_mode),
-                        dec_mode_text(self.controller.params.dec_guide_mode)
-                    )
-                } else {
-                    format!(
-                        "Recommendation: min-move {:.2}\" (now {:.2}\"), DEC {} (now {}).",
-                        r.rec_min_move_as,
-                        self.controller.params.min_move_arcsec,
-                        dec_mode_text(r.rec_dec_mode),
-                        dec_mode_text(self.controller.params.dec_guide_mode)
-                    )
-                });
+                ui.label(l10n!(
+                    "Recommendation: min-move {:.2}\" (now {:.2}\"), DEC {} (now {}).",
+                    "Empfehlung: Min-Move {:.2}\" (jetzt {:.2}\"), DEC {} (jetzt {}).",
+                    r.rec_min_move_as,
+                    self.controller.params.min_move_arcsec,
+                    dec_mode_text(r.rec_dec_mode),
+                    dec_mode_text(self.controller.params.dec_guide_mode),
+                ));
                 let exp = self.exposure_s;
                 if r.best_averaging_s > exp * 1.5 && r.best_averaging_s >= 2.0 {
-                    ui.small(if is_de() {
-                        format!(
-                            "Die Streuung sinkt bis etwa {:.1} s Mittelungszeit: eine längere Belichtung als {exp:.1} s mittelt mehr Seeing aus.",
-                            r.best_averaging_s
-                        )
-                    } else {
-                        format!(
-                            "Scatter keeps falling up to about {:.1} s of averaging: an exposure longer than {exp:.1} s averages out more seeing.",
-                            r.best_averaging_s
-                        )
-                    });
+                    ui.small(l10n!(
+                        "Scatter keeps falling up to about {:.1} s of averaging: an exposure longer than {exp:.1} s averages out more seeing.",
+                        "Die Streuung sinkt bis etwa {:.1} s Mittelungszeit: eine längere Belichtung als {exp:.1} s mittelt mehr Seeing aus.",
+                        r.best_averaging_s,
+                        exp = exp,
+                    ));
                 }
                 if r.pa_error_arcmin.is_some_and(|pa| pa > 10.0) {
                     ui.small(t(

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use ndarray::{Array2, Array4, s};
+use crate::memstat::Meter;
 use ort::environment::Environment;
 use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::TensorRef;
@@ -7,7 +8,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 static SHARED_ORT_ENV: OnceLock<Environment> = OnceLock::new();
@@ -19,11 +20,11 @@ fn shared_ort_env() -> Result<&'static Environment> {
     let env = ort::init()
         .with_name("argus")
         .build()
-        .context("Konnte ONNX-Runtime-Environment nicht initialisieren")?;
+        .context("Could not initialize the ONNX Runtime environment")?;
     let _ = SHARED_ORT_ENV.set(env);
     Ok(SHARED_ORT_ENV
         .get()
-        .expect("SHARED_ORT_ENV wurde gerade initialisiert"))
+        .expect("SHARED_ORT_ENV was just initialized"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +82,16 @@ pub struct BenchmarkPoint {
     pub avg_ms: f32,
 }
 
+/// Ergebnis eines Instanz-Vergleichs: gemessener nativer Speicher und Batch-Zeit.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceOption {
+    pub instances: usize,
+    /// Gemessen im Sparmodus (ohne ONNX-Speicherpool)
+    pub low_memory: bool,
+    pub ram_bytes: i64,
+    pub batch_ms: f32,
+}
+
 pub struct ModelManager {
     env: &'static Environment,
     models_dir: PathBuf,
@@ -89,7 +100,15 @@ pub struct ModelManager {
     sessions: Vec<Session>,
     pub worker_instances: usize,
     pub stars_per_instance: usize,
+    /// Sparmodus: Sitzungen ohne ONNX-Speicherpool (Arena). Die Rechenpuffer werden dann nach
+    /// jeder Inferenz freigegeben statt behalten: gemessen rund 120 MB weniger bei 32 Sternen,
+    /// aber etwa 1,5x (8 Instanzen) bis 2,7x (1 Instanz) langsamer. Wirkt beim nächsten Laden.
+    pub low_memory: bool,
     pub last_benchmark: Vec<BenchmarkPoint>,
+    /// Größe der geladenen Modelldatei
+    pub model_file_bytes: u64,
+    /// Zählt Laden und Inferenz in den Speicher-Messern mit (aus für Messkopien im Hintergrund)
+    metered: bool,
 }
 
 /// Berechnet gleichmäßige `(start, end)`-Bereiche, um `batch` Sterne auf bis zu `max_workers`
@@ -137,7 +156,10 @@ impl ModelManager {
             sessions: Vec::new(),
             worker_instances: 1,
             stars_per_instance: 0,
+            low_memory: false,
             last_benchmark: Vec::new(),
+            model_file_bytes: 0,
+            metered: true,
         };
         mgr.scan_models()?;
         Ok(mgr)
@@ -199,7 +221,7 @@ impl ModelManager {
             .manifests
             .iter()
             .position(|m| m.id == id)
-            .ok_or_else(|| anyhow!("Modell-ID '{}' nicht in models/ gefunden", id))?;
+            .ok_or_else(|| anyhow!("{}", crate::ui::i18n::l10n!("Model ID '{}' not found in models/", "Modell-ID '{}' nicht in models/ gefunden", id)))?;
 
         let onnx_path = self.models_dir.join(&self.manifests[idx].onnx_file);
         let (actual_path, model_bytes) = crate::cloud::load_model_bytes(&onnx_path)?;
@@ -214,32 +236,64 @@ impl ModelManager {
             1
         };
 
-        let mut sessions = Vec::with_capacity(n_inst);
-        for _ in 0..n_inst {
-            let session = Session::builder(self.env)?
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .map_err(|e| anyhow!("{e}"))?
-                .with_intra_threads(intra)
-                .map_err(|e| anyhow!("{e}"))?
-                .commit_from_memory(&model_bytes)
-                .with_context(|| format!("Fehler beim Laden von {}", actual_path.display()))?;
-            sessions.push(session);
+        // Alte Sitzungen zuerst freigeben. Liegen alte und neue gleichzeitig im Speicher,
+        // zerstückelt das den Prozess-Heap und Windows gibt danach nur einen Teil zurück
+        // (gemessen: bis zu +150 MB nach mehreren Wechseln). Scheitert das Laden, wird das
+        // bisherige Modell wiederhergestellt.
+        let previous = self.active_idx.map(|i| self.manifests[i].id.clone());
+        self.sessions = Vec::new();
+        self.active_idx = None;
+        self.last_benchmark.clear();
+        if self.metered {
+            crate::memstat::reset_meter(Meter::Stage1Infer);
         }
 
-        self.sessions = sessions;
-        self.active_idx = Some(idx);
-        self.last_benchmark.clear();
-        Ok(())
+        let load_meter = self.metered.then(|| crate::memstat::Measure::set(Meter::Stage1Load));
+        let low_memory = self.low_memory;
+        let built: Result<Vec<Session>> = (0..n_inst)
+            .map(|_| {
+                let mut builder = Session::builder(self.env)?
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .map_err(|e| anyhow!("{e}"))?
+                    .with_intra_threads(intra)
+                    .map_err(|e| anyhow!("{e}"))?;
+                if low_memory {
+                    builder = builder
+                        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+                        .map_err(|e| anyhow!("{e}"))?;
+                }
+                builder
+                    .commit_from_memory(&model_bytes)
+                    .with_context(|| crate::ui::i18n::l10n!("Error loading {}", "Fehler beim Laden von {}", actual_path.display()))
+            })
+            .collect();
+        drop(load_meter);
+
+        match built {
+            Ok(sessions) => {
+                self.model_file_bytes = model_bytes.len() as u64;
+                self.sessions = sessions;
+                self.active_idx = Some(idx);
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(prev) = previous.filter(|p| p != id) {
+                    let _ = self.load_by_id(&prev);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Führt gebatchte Inferenz für N Sterne (optional parallel über mehrere ONNX-Instanzen) aus.
     pub fn infer_batch(&mut self, input: &Array4<f32>) -> Result<(Vec<StarPrediction>, f32)> {
+        let _mem = self.metered.then(|| crate::memstat::Measure::add(Meter::Stage1Infer));
         let manifest = self
             .active_manifest()
-            .ok_or_else(|| anyhow!("Kein aktives Modell geladen"))?
+            .ok_or_else(|| anyhow!("{}", crate::ui::i18n::t("No active model loaded", "Kein aktives Modell geladen")))?
             .clone();
         if self.sessions.is_empty() {
-            return Err(anyhow!("ONNX-Session nicht geladen"));
+            return Err(anyhow!("{}", crate::ui::i18n::t("ONNX session not loaded", "ONNX-Session nicht geladen")));
         }
 
         let batch = input.shape()[0];
@@ -282,12 +336,13 @@ impl ModelManager {
         frame_input: &Array4<f32>,
         mem_input: &Array2<f32>,
     ) -> Result<(Vec<StarPrediction>, Array2<f32>, f32)> {
+        let _mem = self.metered.then(|| crate::memstat::Measure::add(Meter::Stage1Infer));
         let manifest = self
             .active_manifest()
-            .ok_or_else(|| anyhow!("Kein aktives Modell geladen"))?
+            .ok_or_else(|| anyhow!("{}", crate::ui::i18n::t("No active model loaded", "Kein aktives Modell geladen")))?
             .clone();
         if self.sessions.is_empty() {
-            return Err(anyhow!("ONNX-Session nicht geladen"));
+            return Err(anyhow!("{}", crate::ui::i18n::t("ONNX session not loaded", "ONNX-Session nicht geladen")));
         }
 
         let batch = frame_input.shape()[0];
@@ -345,7 +400,7 @@ impl ModelManager {
 
         let elapsed_ms = t0.elapsed().as_secs_f32() * 1000.0;
         let mem_out = Array2::from_shape_vec((batch, mem_dim), mem_flat)
-            .context("Konnte mem_out nicht in Array2 formen")?;
+            .context("Could not shape mem_out into Array2")?;
         Ok((preds, mem_out, elapsed_ms))
     }
 
@@ -356,12 +411,13 @@ impl ModelManager {
         frames_input: &Array4<f32>,
         psf_map_input: &Array4<f32>,
     ) -> Result<(Vec<StarPrediction>, f32)> {
+        let _mem = self.metered.then(|| crate::memstat::Measure::add(Meter::Stage1Infer));
         let manifest = self
             .active_manifest()
-            .ok_or_else(|| anyhow!("Kein aktives Modell geladen"))?
+            .ok_or_else(|| anyhow!("{}", crate::ui::i18n::t("No active model loaded", "Kein aktives Modell geladen")))?
             .clone();
         if self.sessions.is_empty() {
-            return Err(anyhow!("ONNX-Session nicht geladen"));
+            return Err(anyhow!("{}", crate::ui::i18n::t("ONNX session not loaded", "ONNX-Session nicht geladen")));
         }
 
         let batch = frames_input.shape()[0];
@@ -404,74 +460,57 @@ impl ModelManager {
     pub fn run_budget_benchmark(&mut self, max_stars: usize) -> Result<&[BenchmarkPoint]> {
         let manifest = self
             .active_manifest()
-            .ok_or_else(|| anyhow!("Kein Modell zum Benchen geladen"))?
+            .ok_or_else(|| anyhow!("{}", crate::ui::i18n::t("No model loaded to benchmark", "Kein Modell zum Benchen geladen")))?
             .clone();
 
         let candidates = [1usize, 4, 8, 10, 12, 16, 20, 24, 32];
         let mut results = Vec::new();
-        let is_stateful = manifest.stateful && manifest.memory_dim > 0;
-        let uses_psf_map = manifest.uses_psf_map;
 
         // 1x Warmup für stabile CPU-Caches & Thread-Pools
-        if uses_psf_map {
-            let wf = Array4::<f32>::zeros((4, manifest.seq_len, manifest.patch_size, manifest.patch_size));
-            let wm = Array4::<f32>::zeros((4, 2, manifest.patch_size, manifest.patch_size));
-            let _ = self.infer_psf_map_batch(&wf, &wm)?;
-        } else if is_stateful {
-            let warmup_f = Array4::<f32>::zeros((4, 1, manifest.patch_size, manifest.patch_size));
-            let warmup_m = Array2::<f32>::zeros((4, manifest.memory_dim));
-            let _ = self.infer_stateful_batch(&warmup_f, &warmup_m)?;
-        } else {
-            let warmup = Array4::<f32>::zeros((
-                4,
-                manifest.seq_len,
-                manifest.patch_size,
-                manifest.patch_size,
-            ));
-            let _ = self.infer_batch(&warmup)?;
-        }
+        self.bench_point(&manifest, 4, 1)?;
 
         for &n in &candidates {
             if n > max_stars.max(1) {
                 continue;
             }
-            let runs = 10;
-            let mut sum_ms = 0.0_f32;
-            if uses_psf_map {
-                let df = Array4::<f32>::zeros((n, manifest.seq_len, manifest.patch_size, manifest.patch_size));
-                let dm = Array4::<f32>::zeros((n, 2, manifest.patch_size, manifest.patch_size));
-                for _ in 0..runs {
-                    let (_, ms) = self.infer_psf_map_batch(&df, &dm)?;
-                    sum_ms += ms;
-                }
-            } else if is_stateful {
-                let dummy_f =
-                    Array4::<f32>::zeros((n, 1, manifest.patch_size, manifest.patch_size));
-                let dummy_m = Array2::<f32>::zeros((n, manifest.memory_dim));
-                for _ in 0..runs {
-                    let (_, _, ms) = self.infer_stateful_batch(&dummy_f, &dummy_m)?;
-                    sum_ms += ms;
-                }
-            } else {
-                let dummy = Array4::<f32>::zeros((
-                    n,
-                    manifest.seq_len,
-                    manifest.patch_size,
-                    manifest.patch_size,
-                ));
-                for _ in 0..runs {
-                    let (_, ms) = self.infer_batch(&dummy)?;
-                    sum_ms += ms;
-                }
-            }
             results.push(BenchmarkPoint {
                 stars: n,
-                avg_ms: sum_ms / runs as f32,
+                avg_ms: self.bench_point(&manifest, n, 10)?,
             });
         }
 
         self.last_benchmark = results;
         Ok(&self.last_benchmark)
+    }
+
+    /// Mittlere Batch-Zeit (ms) für `n` Sterne über `runs` Durchläufe mit Nullbildern.
+    fn bench_point(&mut self, manifest: &ModelManifest, n: usize, runs: usize) -> Result<f32> {
+        let p = manifest.patch_size;
+        let mut sum_ms = 0.0_f32;
+        if manifest.uses_psf_map {
+            let df = Array4::<f32>::zeros((n, manifest.seq_len, p, p));
+            let dm = Array4::<f32>::zeros((n, 2, p, p));
+            for _ in 0..runs {
+                sum_ms += self.infer_psf_map_batch(&df, &dm)?.1;
+            }
+        } else if manifest.stateful && manifest.memory_dim > 0 {
+            let df = Array4::<f32>::zeros((n, 1, p, p));
+            let dm = Array2::<f32>::zeros((n, manifest.memory_dim));
+            for _ in 0..runs {
+                sum_ms += self.infer_stateful_batch(&df, &dm)?.2;
+            }
+        } else {
+            let d = Array4::<f32>::zeros((n, manifest.seq_len, p, p));
+            for _ in 0..runs {
+                sum_ms += self.infer_batch(&d)?.1;
+            }
+        }
+        Ok(sum_ms / runs.max(1) as f32)
+    }
+
+    /// Ordner mit den Modelldateien
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
     }
 
     /// Liefert die maximale Stern-Anzahl, die noch ins ms-Budget passt.
@@ -482,6 +521,106 @@ impl ModelManager {
             .last()
             .map(|p| (p.stars, p.avg_ms))
     }
+}
+
+/// Fortschritt und Ergebnis eines Instanz-Vergleichs im Hintergrund.
+#[derive(Debug, Default, Clone)]
+pub struct SweepProgress {
+    pub total: usize,
+    pub done: usize,
+    /// Instanz-Zahl und Modus (Sparmodus ja/nein), die gerade gemessen werden
+    pub current: Option<(usize, bool)>,
+    pub results: Vec<InstanceOption>,
+    pub finished: bool,
+    pub error: Option<String>,
+}
+
+/// Misst auf einem eigenen Thread für mehrere Instanz-Zahlen nacheinander Speicher und
+/// Batch-Zeit bei `stars` Sternen, jeweils normal und im Sparmodus. Jede Variante bekommt eine eigene, nicht mitgezählte
+/// Modellkopie, die vor der nächsten wieder freigegeben wird: Oberfläche und aktives Modell
+/// bleiben unberührt, und zusätzlich ist immer nur eine Variante geladen.
+pub fn spawn_instance_sweep(
+    models_dir: PathBuf,
+    model_id: String,
+    options: Vec<usize>,
+    stars: usize,
+    stars_per_instance: usize,
+) -> Arc<Mutex<SweepProgress>> {
+    let state = Arc::new(Mutex::new(SweepProgress {
+        total: options.len() * 2,
+        ..Default::default()
+    }));
+    let shared = Arc::clone(&state);
+    let update = move |f: &dyn Fn(&mut SweepProgress)| {
+        if let Ok(mut s) = shared.lock() {
+            f(&mut s);
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name("argus-instance-sweep".into())
+        .spawn(move || {
+            'outer: for &n in &options {
+                for low in [false, true] {
+                    update(&|s| s.current = Some((n, low)));
+                    match measure_variant(&models_dir, &model_id, n, low, stars, stars_per_instance) {
+                        Ok(opt) => update(&|s| {
+                            s.results.push(opt);
+                            s.done += 1;
+                        }),
+                        Err(e) => {
+                            let msg = format!("{e:#}");
+                            update(&|s| s.error = Some(msg.clone()));
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            update(&|s| {
+                s.current = None;
+                s.finished = true;
+            });
+        });
+    if let Err(e) = spawned
+        && let Ok(mut s) = state.lock()
+    {
+        s.error = Some(e.to_string());
+        s.finished = true;
+    }
+    state
+}
+
+/// Lädt eine Variante, misst sie und gibt sie beim Verlassen wieder frei.
+fn measure_variant(
+    models_dir: &Path,
+    model_id: &str,
+    instances: usize,
+    low_memory: bool,
+    stars: usize,
+    stars_per_instance: usize,
+) -> Result<InstanceOption> {
+    let private = || crate::memstat::process_memory().map(|m| m.private_bytes as i64);
+    let before = private();
+    let mut mgr = ModelManager::new(models_dir)?;
+    mgr.metered = false;
+    mgr.low_memory = low_memory;
+    mgr.set_parallelism(instances, stars_per_instance);
+    mgr.load_by_id(model_id)?;
+    let manifest = mgr
+        .active_manifest()
+        .ok_or_else(|| anyhow!("{}", crate::ui::i18n::t("No active model loaded", "Kein aktives Modell geladen")))?
+        .clone();
+    mgr.bench_point(&manifest, 4, 1)?;
+    let batch_ms = mgr.bench_point(&manifest, stars.max(1), 10)?;
+    let ram_bytes = match (before, private()) {
+        (Some(b), Some(a)) => a - b,
+        _ => 0,
+    };
+    Ok(InstanceOption {
+        instances: mgr.worker_instances,
+        low_memory,
+        ram_bytes,
+        batch_ms,
+    })
 }
 
 fn parse_preds(data: &[f32], batch: usize) -> Vec<StarPrediction> {

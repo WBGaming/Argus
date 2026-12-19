@@ -1,7 +1,7 @@
 //! Tab "Live": Kamerabild mit Overlays (Stern-Slots, Drift-Objekte, Inspektor-Markierung).
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::l10n;
 use crate::ui::star_tracking::{CometPhase, StarCandidateScan, StarVerdict};
 use crate::ui::viewport::ViewportClick;
 use eframe::egui;
@@ -10,6 +10,10 @@ impl ArgusApp {
     pub(in crate::ui) fn show_live_view_tab(&mut self, ui: &mut egui::Ui) {
         // Helligkeit / Glättung / Stretch sofort anwenden, nicht erst beim nächsten Kamerabild
         self.viewport.refresh_if_settings_changed(ui.ctx());
+        if !self.viewport.has_image() {
+            self.show_start_screen(ui);
+            return;
+        }
         let patch = self
             .model_mgr
             .active_manifest()
@@ -94,11 +98,11 @@ impl ArgusApp {
                     if let Some((sid, sx, sy)) = hit_slot {
                         self.inspected_slot_id = Some(sid);
                         self.inspected_pos = Some((sx, sy));
-                        self.status_line = if is_de() {
-                            format!("⭐ Schwarm-Stern #{sid} inspiziert")
-                        } else {
-                            format!("⭐ Inspecting swarm star #{sid}")
-                        };
+                        self.status_line = l10n!(
+                            "⭐ Inspecting swarm star #{sid}",
+                            "⭐ Schwarm-Stern #{sid} inspiziert",
+                            sid = sid,
+                        );
                     } else {
                         self.inspected_slot_id = None;
                         // Zuerst auf ein proaktiv erkanntes △-Objekt snappen, dann auf erkannte Sterne!
@@ -145,11 +149,11 @@ impl ArgusApp {
                         self.star_scan = None;
                         self.inspected_slot_id = Some(sid);
                         self.inspected_pos = Some((sx, sy));
-                        self.status_line = if is_de() {
-                            format!("Rechtsklick auf Stern #{sid} — im rechten Panel aus Schwarm entfernbar")
-                        } else {
-                            format!("Right-clicked star #{sid} — removable from swarm in the right panel")
-                        };
+                        self.status_line = l10n!(
+                            "Right-clicked star #{sid} — removable from swarm in the right panel",
+                            "Rechtsklick auf Stern #{sid} — im rechten Panel aus Schwarm entfernbar",
+                            sid = sid,
+                        );
                     } else {
                         // Rechtsklick auf neuen/kleinen Stern -> 5-Frame-Scan starten!
                         self.inspected_slot_id = None;
@@ -167,11 +171,12 @@ impl ArgusApp {
                             jitter_px: 0.0,
                             max_sat: 0.0,
                         });
-                        self.status_line = if is_de() {
-                            format!("🔍 Scanne Stern-Kandidat bei ({ix:.0}, {iy:.0}) über 5 Bilder...")
-                        } else {
-                            format!("🔍 Scanning star candidate at ({ix:.0}, {iy:.0}) over 5 frames...")
-                        };
+                        self.status_line = l10n!(
+                            "🔍 Scanning star candidate at ({ix:.0}, {iy:.0}) over 5 frames...",
+                            "🔍 Scanne Stern-Kandidat bei ({ix:.0}, {iy:.0}) über 5 Bilder...",
+                            ix = ix,
+                            iy = iy,
+                        );
                     }
                 }
             }

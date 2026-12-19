@@ -469,6 +469,7 @@ pub struct DiscoveryReport {
     pub indi_mounts: Vec<DiscoveredIndiDevice>,
     pub zwo_cameras: Vec<DiscoveredZwoCamera>,
     pub zwo_sdk_status: String,
+    pub zwo_sdk_ok: bool,
     pub qhy_cameras: Vec<DiscoveredNativeCamera>,
     pub qhy_sdk_status: String,
     pub poa_cameras: Vec<DiscoveredNativeCamera>,
@@ -552,6 +553,7 @@ impl HardwareDiscoveryWorker {
                         // 2b) Native USB-SDKs (ZWO ASI, QHYCCD, Player One, ToupTek/Omegon/Altair, SVBONY,
                         //     Starlight Xpress direkt über USB, Moravian gXusb)
                         report.zwo_sdk_status = zwo_asi::sdk_status_label();
+                        report.zwo_sdk_ok = zwo_asi::sdk_loaded();
                         if let Ok(zwo) = zwo_asi::enumerate_zwo_cameras() {
                             report
                                 .notes
@@ -619,20 +621,22 @@ impl HardwareDiscoveryWorker {
                                         report.indi_mounts.push(d);
                                     }
                                 }
-                                report.notes.push(if crate::ui::i18n::is_de() {
-                                    format!(
-                                        "INDI {indi_host}:{indi_port}: {count} Gerät(e) gefunden"
-                                    )
-                                } else {
-                                    format!("INDI {indi_host}:{indi_port}: {count} device(s) found")
-                                });
+                                report.notes.push(crate::ui::i18n::l10n!(
+                                    "INDI {indi_host}:{indi_port}: {count} device(s) found",
+                                    "INDI {indi_host}:{indi_port}: {count} Gerät(e) gefunden",
+                                    indi_host = indi_host,
+                                    indi_port = indi_port,
+                                    count = count,
+                                ));
                             }
                             Err(e) => {
-                                report.notes.push(if crate::ui::i18n::is_de() {
-                                    format!("INDI {indi_host}:{indi_port}: nicht erreichbar ({e})")
-                                } else {
-                                    format!("INDI {indi_host}:{indi_port}: unreachable ({e})")
-                                });
+                                report.notes.push(crate::ui::i18n::l10n!(
+                                    "INDI {indi_host}:{indi_port}: unreachable ({e})",
+                                    "INDI {indi_host}:{indi_port}: nicht erreichbar ({e})",
+                                    indi_host = indi_host,
+                                    indi_port = indi_port,
+                                    e = e,
+                                ));
                             }
                         }
 
@@ -654,19 +658,14 @@ impl HardwareDiscoveryWorker {
                                         mounts.push(d.clone());
                                     }
                                 }
-                                let note = if crate::ui::i18n::is_de() {
-                                    format!(
-                                        "INDI {indi_host}:{indi_port}: {} Kamera(s), {} Montierung(en)",
-                                        cameras.len(),
-                                        mounts.len()
-                                    )
-                                } else {
-                                    format!(
-                                        "INDI {indi_host}:{indi_port}: {} camera(s), {} mount(s)",
-                                        cameras.len(),
-                                        mounts.len()
-                                    )
-                                };
+                                let note = crate::ui::i18n::l10n!(
+                                    "INDI {indi_host}:{indi_port}: {} camera(s), {} mount(s)",
+                                    "INDI {indi_host}:{indi_port}: {} Kamera(s), {} Montierung(en)",
+                                    cameras.len(),
+                                    mounts.len(),
+                                    indi_host = indi_host,
+                                    indi_port = indi_port,
+                                );
                                 let _ = ev_tx.send(DiscoveryEvent::IndiDevices {
                                     cameras,
                                     mounts,
@@ -674,11 +673,13 @@ impl HardwareDiscoveryWorker {
                                 });
                             }
                             Err(e) => {
-                                let _ = ev_tx.send(DiscoveryEvent::Message(if crate::ui::i18n::is_de() {
-                                format!("INDI-Scan fehlgeschlagen ({indi_host}:{indi_port}): {e}")
-                            } else {
-                                format!("INDI scan failed ({indi_host}:{indi_port}): {e}")
-                            }));
+                                let _ = ev_tx.send(DiscoveryEvent::Message(crate::ui::i18n::l10n!(
+                                    "INDI scan failed ({indi_host}:{indi_port}): {e}",
+                                    "INDI-Scan fehlgeschlagen ({indi_host}:{indi_port}): {e}",
+                                    indi_host = indi_host,
+                                    indi_port = indi_port,
+                                    e = e,
+                                )));
                             }
                         }
                     }
@@ -712,20 +713,21 @@ impl HardwareDiscoveryWorker {
                         match ascom_com::open_driver_setup_dialog(&prog_id) {
                             Ok(()) => {
                                 let _ = ev_tx.send(DiscoveryEvent::Message(
-                                    if crate::ui::i18n::is_de() {
-                                        format!("ASCOM Setup-Dialog für '{prog_id}' geschlossen.")
-                                    } else {
-                                        format!("ASCOM setup dialog for '{prog_id}' closed.")
-                                    },
+                                    crate::ui::i18n::l10n!(
+                                        "ASCOM setup dialog for '{prog_id}' closed.",
+                                        "ASCOM Setup-Dialog für '{prog_id}' geschlossen.",
+                                        prog_id = prog_id,
+                                    ),
                                 ));
                             }
                             Err(e) => {
                                 let _ = ev_tx.send(DiscoveryEvent::Message(
-                                    if crate::ui::i18n::is_de() {
-                                        format!("ASCOM Setup-Dialog Fehler ({prog_id}): {e:#}")
-                                    } else {
-                                        format!("ASCOM setup dialog error ({prog_id}): {e:#}")
-                                    },
+                                    crate::ui::i18n::l10n!(
+                                        "ASCOM setup dialog error ({prog_id}): {e:#}",
+                                        "ASCOM Setup-Dialog Fehler ({prog_id}): {e:#}",
+                                        prog_id = prog_id,
+                                        e = e,
+                                    ),
                                 ));
                             }
                         }

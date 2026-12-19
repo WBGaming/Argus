@@ -27,6 +27,10 @@ pub struct AppConfig {
     /// startet die Tour einmal, genau wie bei einer frischen Installation.
     #[serde(default)]
     pub welcome_done: bool,
+    /// Kennung des aktiven Ausrüstungsprofils (Ordner unter `profiles/`). Leer = Konfiguration
+    /// einer älteren Version; beim Start wird daraus das Profil "Default".
+    #[serde(default)]
+    pub active_profile: String,
 }
 
 fn default_cdn_url() -> String {
@@ -202,6 +206,10 @@ pub struct GuidingConfig {
     /// Kalibrier-Position: Stundenwinkel (h, negativ = östlich des Meridians)
     #[serde(default = "default_cal_target_ha_h")]
     pub cal_target_ha_h: f64,
+    /// Seite des Meridians automatisch wählen (die, auf die das Teleskop gerade zeigt, kein
+    /// Meridian-Flip); `cal_target_ha_h` gibt dann nur den Abstand zum Meridian an.
+    #[serde(default = "default_true")]
+    pub cal_target_side_auto: bool,
 }
 
 fn default_cal_target_px() -> f64 {
@@ -275,6 +283,7 @@ impl Default for GuidingConfig {
             cal_return_after: true,
             cal_target_dec_deg: 0.0,
             cal_target_ha_h: default_cal_target_ha_h(),
+            cal_target_side_auto: true,
         }
     }
 }
@@ -296,6 +305,9 @@ pub struct ModelConfig {
     /// Ziel-Sterne pro ONNX-Instanz (0 = automatisch gleichmäßig auf alle Instanzen aufteilen)
     #[serde(default)]
     pub stars_per_instance: usize,
+    /// Sparmodus: Stufe 1 ohne ONNX-Speicherpool (deutlich weniger RAM, langsamere Inferenz)
+    #[serde(default)]
+    pub low_memory: bool,
     /// Vom Nutzer bewusst gewählte ältere Generation (z. B. V4.5 trotz installiertem V4.6):
     /// dann kein automatisches Anheben auf den Nachfolger beim Start.
     #[serde(default)]
@@ -442,7 +454,7 @@ pub struct HardwareConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            language: UiLanguage::En,
+            language: UiLanguage::EN,
             theme: UiTheme::Dark,
             model: ModelConfig {
                 active_id: "argus_v4_6_pro".into(),
@@ -450,6 +462,7 @@ impl Default for AppConfig {
                 max_stars: 20,
                 worker_instances: default_worker_instances(),
                 stars_per_instance: 0,
+                low_memory: false,
                 pinned: false,
                 hive_variant: String::new(),
                 corrector_variant: String::new(),
@@ -495,6 +508,7 @@ impl Default for AppConfig {
             guiding: GuidingConfig::default(),
             cloud: CloudConfig::default(),
             welcome_done: false,
+            active_profile: String::new(),
         }
     }
 }
@@ -513,9 +527,18 @@ impl AppConfig {
         }
     }
 
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+    /// Schreibt die Konfiguration über eine temporäre Datei, damit ein Absturz mitten im
+    /// Schreiben keine halbe config.toml hinterlässt. Gibt den geschriebenen Text zurück.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<String> {
+        let path = path.as_ref();
         let toml_str = toml::to_string_pretty(self)?;
-        fs::write(path, toml_str)?;
-        Ok(())
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, &toml_str)?;
+        if fs::rename(&tmp, path).is_err() {
+            // z. B. kurz von einem Virenscanner gesperrt: direkt schreiben
+            let _ = fs::remove_file(&tmp);
+            fs::write(path, &toml_str)?;
+        }
+        Ok(toml_str)
     }
 }

@@ -335,6 +335,9 @@ pub struct GuideController {
     dec_pulsed_last_frame: bool,
     /// Letzter DEC-Wechsel mit Kick: (Bilder seitdem, Richtung der Sternbewegung); None = keiner offen
     frames_since_kicked_reversal: Option<(u32, i8)>,
+    /// DEC-Pulse aussetzen, RA weiter führen (Drift-Messung der Polausrichtung). Die App setzt
+    /// das vor jedem Schritt; das Spiel wird in dieser Zeit nicht beobachtet.
+    pub dec_output_paused: bool,
 }
 
 impl GuideController {
@@ -358,6 +361,7 @@ impl GuideController {
             innov_hist_dec: VecDeque::with_capacity(INNOV_WINDOW),
             outlier_streak: 0,
             rejected_frames: 0,
+            dec_output_paused: false,
             gate_suspended: false,
             last_ra_limited: false,
             last_dec_limited: false,
@@ -658,7 +662,7 @@ impl GuideController {
 
         // Lernendes Spiel: Änderungen von außen übernehmen, laufende Messung mit diesem Bild fortführen
         let adaptive_bl = self.params.backlash_mode == BacklashMode::Adaptive;
-        if adaptive_bl {
+        if adaptive_bl && !self.dec_output_paused {
             self.backlash.sync_external(self.params.dec_backlash_ms);
             // Drift über die langsam geglättete DEC-Drift (nicht die Kalman-Geschwindigkeit: die
             // springt mit genau dem Rauschausschlag mit, der den Wechsel ausgelöst hat)
@@ -744,6 +748,10 @@ impl GuideController {
         self.last_dec_limited = cmd_dec_arcsec.abs() > max_dec_as;
         cmd_ra_arcsec = cmd_ra_arcsec.clamp(-max_ra_as, max_ra_as);
         cmd_dec_arcsec = cmd_dec_arcsec.clamp(-max_dec_as, max_dec_as);
+        if self.dec_output_paused {
+            cmd_dec_arcsec = 0.0;
+            self.last_dec_limited = false;
+        }
 
         let mut out = PulseCommand::default();
 
@@ -912,6 +920,18 @@ pub fn recommended_dec_mode_for(dec_drift_arcsec_min: f64) -> DecGuideMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_dec_output_keeps_ra_guiding() {
+        let mut ctrl = GuideController::new();
+        ctrl.params.use_kalman = false;
+        ctrl.dec_output_paused = true;
+        let p = ctrl.step(1.5, 2.0, 0.1, 0.1, 1.0);
+        assert!(p.ra_dir.is_some());
+        assert_eq!((p.dec_dir, p.dec_ms, p.dec_signed_ms), (None, 0, 0));
+        ctrl.dec_output_paused = false;
+        assert!(ctrl.step(1.5, 2.0, 0.1, 0.1, 1.0).dec_dir.is_some());
+    }
 
     #[test]
     fn dec_backlash_kick_uses_resist_switch_and_slack_tracking() {

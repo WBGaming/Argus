@@ -5,7 +5,7 @@ use crate::hardware::CameraFrame;
 use crate::hardware::alpaca::CameraCmd;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::l10n;
 use eframe::egui;
 
 impl ArgusApp {
@@ -14,7 +14,7 @@ impl ArgusApp {
             self.viewport.update_frame(ctx, frame);
             return;
         }
-        let res = self.dark_cal.feed_frame_library(frame, "mounts");
+        let res = self.dark_cal.feed_frame_library(frame, self.dark_parent());
         match res {
             DarkFeedResult::AdvanceExposure {
                 finished_exp_ms,
@@ -32,17 +32,14 @@ impl ArgusApp {
                     exposure_s: next_exp_s,
                 });
                 self.sync_dark_hotpixels_to_map();
-                self.status_line = if is_de() {
-                    format!(
-                        "🌑 Dunkelbild-Bibliothek: {:.2}s gespeichert -> starte Stufe {step_index}/{total_steps} ({next_exp_s:.2}s)...",
-                        finished_exp_ms as f64 / 1000.0
-                    )
-                } else {
-                    format!(
-                        "🌑 Dark Library: {:.2}s saved -> starting tier {step_index}/{total_steps} ({next_exp_s:.2}s)...",
-                        finished_exp_ms as f64 / 1000.0
-                    )
-                };
+                self.status_line = l10n!(
+                    "🌑 Dark Library: {:.2}s saved -> starting tier {step_index}/{total_steps} ({next_exp_s:.2}s)...",
+                    "🌑 Dunkelbild-Bibliothek: {:.2}s gespeichert -> starte Stufe {step_index}/{total_steps} ({next_exp_s:.2}s)...",
+                    finished_exp_ms as f64 / 1000.0,
+                    step_index = step_index,
+                    total_steps = total_steps,
+                    next_exp_s = next_exp_s,
+                );
             }
             DarkFeedResult::FinishedAll { completed_steps } => {
                 // Ursprünglichen Gain und Belichtung wiederherstellen; das nächste Bild wählt das Dark.
@@ -52,27 +49,28 @@ impl ArgusApp {
                 self.dark_decisions.clear();
                 self.dark_cap_remove_notice = true;
                 if let Some(ref prof) = self.dark_cal.profile {
-                    self.status_line = if is_de() {
-                        format!(
-                            "✅ Dunkelbild-Bibliothek fertig ({completed_steps} Stufe(n))! σ={:.2} ADU | {} HP | {} RTS — Kappe jetzt abnehmen!",
-                            prof.read_noise_adu, prof.static_hp_count, prof.rts_pixel_count
-                        )
-                    } else {
-                        format!(
-                            "✅ Dark Library complete ({completed_steps} tier(s))! σ={:.2} ADU | {} HP | {} RTS — remove dust cap now!",
-                            prof.read_noise_adu, prof.static_hp_count, prof.rts_pixel_count
-                        )
-                    };
+                    self.status_line = l10n!(
+                        "✅ Dark Library complete ({completed_steps} tier(s))! σ={:.2} ADU | {} HP | {} RTS — remove dust cap now!",
+                        "✅ Dunkelbild-Bibliothek fertig ({completed_steps} Stufe(n))! σ={:.2} ADU | {} HP | {} RTS — Kappe jetzt abnehmen!",
+                        prof.read_noise_adu,
+                        prof.static_hp_count,
+                        prof.rts_pixel_count,
+                        completed_steps = completed_steps,
+                    );
                 }
             }
             DarkFeedResult::Collecting | DarkFeedResult::Idle => {
                 let (got, tot) = self.dark_cal.progress();
                 let (s_idx, s_tot, s_exp) = self.dark_cal.sequence_progress();
-                self.status_line = if is_de() {
-                    format!("🌑 Dunkelbild-Bibliothek Stufe {s_idx}/{s_tot} ({s_exp:.2}s): {got}/{tot} Bilder...")
-                } else {
-                    format!("🌑 Dark Library tier {s_idx}/{s_tot} ({s_exp:.2}s): {got}/{tot} frames...")
-                };
+                self.status_line = l10n!(
+                    "🌑 Dark Library tier {s_idx}/{s_tot} ({s_exp:.2}s): {got}/{tot} frames...",
+                    "🌑 Dunkelbild-Bibliothek Stufe {s_idx}/{s_tot} ({s_exp:.2}s): {got}/{tot} Bilder...",
+                    s_idx = s_idx,
+                    s_tot = s_tot,
+                    s_exp = s_exp,
+                    got = got,
+                    tot = tot,
+                );
             }
         }
         self.viewport.update_frame(ctx, frame);

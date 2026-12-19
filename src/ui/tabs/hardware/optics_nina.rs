@@ -1,7 +1,7 @@
 //! Hardware-Tab, Gruppe "Optik & N.I.N.A.-Brücke".
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -27,7 +27,7 @@ impl ArgusApp {
         ui.label(format!("{}: {:.3} \"/px", t("Plate Scale", "Abbildungsmaßstab"), self.plate_scale()));
         self.show_optics_detail_controls(ui);
         ui.horizontal(|ui| {
-            ui.label("Filter:");
+            ui.label(t("Filter:", "Filter:"));
             ui.selectable_value(
                 &mut self.cfg.optics.filter_type,
                 "ir685".into(),
@@ -52,22 +52,16 @@ impl ArgusApp {
         ui.separator();
         ui.checkbox(
             &mut self.nina_bridge.enabled,
-            if is_de() {
-                format!("N.I.N.A. TCP-Brücke aktiv (Port {})", self.nina_bridge.port)
-            } else {
-                format!("N.I.N.A. TCP Bridge active (Port {})", self.nina_bridge.port)
-            },
+            l10n!(
+                "N.I.N.A. TCP Bridge active (Port {})",
+                "N.I.N.A. TCP-Brücke aktiv (Port {})",
+                self.nina_bridge.port,
+            ),
         );
-        ui.small(if is_de() {
-            format!(
-                "Verbundene N.I.N.A.-Clients: {} (in N.I.N.A. ggf. lokale LAN-IP statt 127.0.0.1 nutzen)",
-                self.nina_bridge.client_count()
-            )
-        } else {
-            format!(
-                "Connected N.I.N.A. clients: {} (use localhost or local LAN IP on port 4400 in N.I.N.A.)",
-                self.nina_bridge.client_count()
-            )
-        });
+        ui.small(l10n!(
+            "Connected N.I.N.A. clients: {} (use localhost or local LAN IP on port 4400 in N.I.N.A.)",
+            "Verbundene N.I.N.A.-Clients: {} (in N.I.N.A. ggf. lokale LAN-IP statt 127.0.0.1 nutzen)",
+            self.nina_bridge.client_count(),
+        ));
     }
 }

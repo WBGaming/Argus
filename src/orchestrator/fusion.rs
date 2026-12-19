@@ -8,6 +8,9 @@ use ndarray::{Array2, Array4};
 use std::collections::VecDeque;
 use std::time::Instant;
 
+/// Höchstzahl gemerkter Bans (älteste fallen zuerst weg).
+const MAX_BANNED_OBJECTS: usize = 128;
+
 /// Dauerhaft gesperrtes Nicht-Stern-Objekt (z. B. Planet, Asteroid, bewegte Störung),
 /// das sich aus dem starren Stern-Mesh herausbewegt hat.
 #[derive(Debug, Clone)]
@@ -288,6 +291,25 @@ impl StarOrchestrator {
         }
     }
 
+    /// Heap der Stern-Slots (Patch-Historie, PSF-Karten, Gedächtnis) und der Bann-Liste in Bytes.
+    pub fn heap_bytes(&self) -> (u64, u64) {
+        use crate::memstat::{deque_bytes, vec_bytes};
+        let slots: u64 = vec_bytes(&self.slots)
+            + self
+                .slots
+                .iter()
+                .map(|s| {
+                    deque_bytes(&s.history)
+                        + s.history.iter().map(vec_bytes).sum::<u64>()
+                        + vec_bytes(&s.avg_patch)
+                        + vec_bytes(&s.memory)
+                        + vec_bytes(&s.psf_mean)
+                        + vec_bytes(&s.psf_var)
+                })
+                .sum::<u64>();
+        (slots, vec_bytes(&self.banned_objects))
+    }
+
     pub fn clear_banned_objects(&mut self) {
         self.banned_objects.clear();
         for slot in &mut self.slots {
@@ -538,14 +560,18 @@ impl StarOrchestrator {
             .min(w * 0.2)
             .min(h * 0.2);
 
+        // Gebannte Slots fliegen raus: das Objekt steht bereits in `banned_objects` und wird nicht
+        // wieder aufgenommen. Blieben sie stehen, käme für jeden Bann ein neuer Slot dazu und der
+        // Schwarm (samt ONNX-Batch und Speicher) wüchse ohne Grenze.
         self.slots.retain(|slot| {
-            slot.roi_x >= drop_m
+            !slot.banned
+                && slot.roi_x >= drop_m
                 && slot.roi_x <= w - drop_m
                 && slot.roi_y >= drop_m
                 && slot.roi_y <= h - drop_m
         });
 
-        let active_ok = self.slots.iter().filter(|s| !s.banned).count();
+        let active_ok = self.slots.len();
         if self.target_slots > 0 && active_ok < self.target_slots && frame.width > 96 && frame.height > 96 {
             let acquire_m = (self.border_acquire_px.max(drop_m + 12.0)) as usize;
             let detected = detect_stars_with_margin(frame, self.target_slots + 10, acquire_m);
@@ -1106,6 +1132,12 @@ impl StarOrchestrator {
             }
         }
         self.banned_objects.extend(newly_banned);
+        // Obergrenze: auf Rauschen (Kappe drauf, Wolken) entstehen laufend neue Bans, die das
+        // Aufräumen langsamer Objekte nie erreicht. Die ältesten Einträge fallen zuerst weg.
+        if self.banned_objects.len() > MAX_BANNED_OBJECTS {
+            let excess = self.banned_objects.len() - MAX_BANNED_OBJECTS;
+            self.banned_objects.drain(..excess);
+        }
 
         let valid_indices: Vec<usize> = self
             .slots
@@ -1535,6 +1567,59 @@ mod tests {
             );
             assert!((inv.sigma_x - 0.04).abs() < 1e-6);
             assert!((inv.sigma_y - 0.08).abs() < 1e-6);
+        }
+    }
+
+    /// Bild mit hellen Gauss-Sternen auf einem Raster, damit der Detektor genug Kandidaten findet.
+    fn star_grid_frame(w: usize, h: usize) -> CameraFrame {
+        let mut pixels = vec![1000u16; w * h];
+        for (i, v) in pixels.iter_mut().enumerate() {
+            *v += ((i * 7919) % 23) as u16; // leichtes Rauschen
+        }
+        for cy in (60..h - 60).step_by(40) {
+            for cx in (60..w - 60).step_by(40) {
+                for y in cy - 4..=cy + 4 {
+                    for x in cx - 4..=cx + 4 {
+                        let d2 = ((x as f32 - cx as f32).powi(2) + (y as f32 - cy as f32).powi(2)) / 2.0;
+                        let v = pixels[y * w + x] as f32 + 20000.0 * (-d2).exp();
+                        pixels[y * w + x] = v.min(65535.0) as u16;
+                    }
+                }
+            }
+        }
+        CameraFrame {
+            frame_id: 1,
+            width: w,
+            height: h,
+            max_adu: 65535,
+            pixels,
+            exposure_s: 1.0,
+            readout_ms: 0.0,
+            captured_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn banned_slots_are_replaced_not_accumulated() {
+        let frame = star_grid_frame(640, 480);
+        let mut orch = StarOrchestrator::new();
+        let start = detect_stars_with_margin(&frame, 8, 40);
+        assert!(start.len() >= 8, "Testbild liefert zu wenige Sterne: {}", start.len());
+        orch.lock_stars(&start[..8], 8, 16);
+        let target = orch.slots.len();
+
+        // Wiederholt den ersten Slot bannen (wie die Mesh-Anomalie bei Rauschen oder Satelliten)
+        for _ in 0..50 {
+            if let Some(s) = orch.slots.first_mut() {
+                s.banned = true;
+            }
+            orch.maintain_border_collar(&frame, 16);
+            assert!(
+                orch.slots.len() <= target,
+                "Schwarm wächst über die Sollgröße: {} > {target}",
+                orch.slots.len()
+            );
+            assert!(orch.slots.iter().all(|s| !s.banned));
         }
     }
 }

@@ -65,6 +65,8 @@ pub enum NinaCmd {
         value: f64,
     },
     SaveImage,
+    /// PHD2 `set_profile`: zu diesem Ausrüstungsprofil wechseln (Nummer aus `get_profiles`)
+    SetProfile(i64),
     Shutdown,
 }
 
@@ -102,6 +104,9 @@ pub struct NinaSharedState {
     /// Sternposition innerhalb des Ausschnitts (PHD2 `get_star_image`: `star_pos`)
     pub star_patch_pos: (f64, f64),
     pub last_saved_fits: String,
+    /// Ausrüstungsprofile für `get_profiles` (Nummer, Name) und die Nummer des aktiven
+    pub profiles: Vec<(i64, String)>,
+    pub profile_id: i64,
 }
 
 impl Default for NinaSharedState {
@@ -138,12 +143,19 @@ impl Default for NinaSharedState {
             star_patch_pixels: Vec::new(),
             star_patch_pos: (7.0, 7.0),
             last_saved_fits: "logs/argus_saved.fits".into(),
+            profiles: vec![(1, "Argus".into())],
+            profile_id: 1,
         }
     }
 }
 
+/// Weckt die Oberfläche auf, damit ein Befehl sofort bearbeitet wird (ohne Hardware schläft sie
+/// sonst bis zur nächsten Eingabe).
+type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 pub struct NinaBridge {
     pub rx: Receiver<NinaCmd>,
+    waker: Waker,
     pub state: Arc<Mutex<NinaSharedState>>,
     clients: Arc<Mutex<Vec<TcpStream>>>,
     pub port: u16,
@@ -158,17 +170,22 @@ impl NinaBridge {
 
         let state_bg = Arc::clone(&state);
         let clients_bg = Arc::clone(&clients);
+        let waker: Waker = Arc::new(Mutex::new(None));
+        let waker_bg = Arc::clone(&waker);
 
         thread::spawn(move || {
             // Standardmäßig an 127.0.0.1 binden, damit Windows beim Start kein Firewall-Popup auslöst.
             // Lokale Astro-Apps (N.I.N.A., APT, SGP, Voyager, Ekos/KStars) verbinden sich über localhost:4400.
             let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else {
-                eprintln!("[PHD2/N.I.N.A. Bridge] Port {port} bereits belegt (läuft PHD2 noch?).");
+                eprintln!("[PHD2/N.I.N.A. Bridge] Port {port} already in use (is PHD2 still running?).");
                 return;
             };
             for stream in listener.incoming().flatten() {
                 let _ = stream.set_nodelay(true);
                 if let Ok(writer) = stream.try_clone() {
+                    // Broadcasts kommen aus dem UI-Thread: ein Client, der nicht mehr liest, darf
+                    // ihn nicht blockieren. Nach Ablauf gilt er als tot und fliegt aus der Liste.
+                    let _ = writer.set_write_timeout(Some(Duration::from_millis(300)));
                     if let Ok(mut list) = clients_bg.lock() {
                         list.push(writer);
                     }
@@ -176,16 +193,33 @@ impl NinaBridge {
                 let st = Arc::clone(&state_bg);
                 let cl = Arc::clone(&clients_bg);
                 let tx_c = tx.clone();
-                thread::spawn(move || handle_client(stream, st, cl, tx_c));
+                let wk = Arc::clone(&waker_bg);
+                thread::spawn(move || handle_client(stream, st, cl, tx_c, wk));
             }
         });
 
         Self {
             rx,
+            waker,
             state,
             clients,
             port,
             enabled: true,
+        }
+    }
+
+    /// Wird nach jeder Anfrage aufgerufen (z. B. `ctx.request_repaint()`).
+    pub fn set_waker(&self, f: impl Fn() + Send + 'static) {
+        if let Ok(mut w) = self.waker.lock() {
+            *w = Some(Box::new(f));
+        }
+    }
+
+    /// Profilliste für `get_profiles` / `get_profile` aktualisieren.
+    pub fn set_profiles(&self, profiles: Vec<(i64, String)>, active: i64) {
+        if let Ok(mut s) = self.state.lock() {
+            s.profiles = profiles;
+            s.profile_id = active;
         }
     }
 
@@ -507,9 +541,25 @@ fn build_star_image_json(st: &NinaSharedState, req_size: usize) -> Value {
 fn handle_client(
     mut stream: TcpStream,
     state: Arc<Mutex<NinaSharedState>>,
-    _clients: Arc<Mutex<Vec<TcpStream>>>,
+    clients: Arc<Mutex<Vec<TcpStream>>>,
     tx: Sender<NinaCmd>,
+    waker: Waker,
 ) {
+    let peer = stream.peer_addr().ok();
+    serve_client(&mut stream, state, tx, &waker);
+    // Client hat getrennt: sofort aus der Liste, sonst zählt die Anzeige ihn weiter mit und die
+    // Oberfläche taktet dauerhaft. Verbindungen ohne Gegenstelle sind ebenfalls tot.
+    if let Ok(mut list) = clients.lock() {
+        list.retain(|s| matches!(s.peer_addr(), Ok(a) if Some(a) != peer));
+    }
+    if let Ok(w) = waker.lock()
+        && let Some(f) = w.as_ref()
+    {
+        f();
+    }
+}
+
+fn serve_client(mut stream: &mut TcpStream, state: Arc<Mutex<NinaSharedState>>, tx: Sender<NinaCmd>, waker: &Waker) {
     // 1) PHD2-kompatibler Handshake direkt nach Connect
     send_line(
         &mut stream,
@@ -561,9 +611,28 @@ fn handle_client(
                 "camera": {"name": st.camera_name, "connected": st.connected},
                 "mount": {"name": st.mount_name, "connected": st.connected}
             }),
-            "get_profile" => json!({"id": 1, "name": "Argus AI Guider"}),
-            "get_profiles" => json!([{"id": 1, "name": "Argus AI Guider"}]),
-            "set_profile" => json!(0),
+            "get_profile" => {
+                let name = st
+                    .profiles
+                    .iter()
+                    .find(|(pid, _)| *pid == st.profile_id)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| "Argus".into());
+                json!({"id": st.profile_id, "name": name})
+            }
+            "get_profiles" => Value::Array(
+                st.profiles.iter().map(|(pid, n)| json!({"id": pid, "name": n})).collect(),
+            ),
+            "set_profile" => {
+                // Argus startet für den Wechsel neu; die Verbindung bricht dabei ab
+                if let Some(pid) = param_at(&req, 0, "id").and_then(|v| v.as_i64())
+                    && pid != st.profile_id
+                    && st.profiles.iter().any(|(p, _)| *p == pid)
+                {
+                    let _ = tx.send(NinaCmd::SetProfile(pid));
+                }
+                json!(0)
+            }
             "get_ccd_temperature" => json!({"temperature": st.sensor_temp_c.unwrap_or(20.0)}),
             "get_cooler_status" => json!({
                 "coolerOn": false,
@@ -837,6 +906,11 @@ fn handle_client(
             &mut stream,
             &json!({"jsonrpc": "2.0", "result": result, "id": id}),
         );
+        if let Ok(w) = waker.lock()
+            && let Some(f) = w.as_ref()
+        {
+            f();
+        }
     }
 }
 
@@ -882,6 +956,51 @@ pub struct GuideStarStats {
 mod tests {
     use super::*;
 
+    /// Verbindet, sobald der Listener-Thread gebunden hat (auf langsamen CI-Runnern dauert das).
+    fn connect_retry(port: u16) -> TcpStream {
+        let start = std::time::Instant::now();
+        loop {
+            match TcpStream::connect(("127.0.0.1", port)) {
+                Ok(s) => return s,
+                Err(_) if start.elapsed() < Duration::from_secs(5) => thread::sleep(Duration::from_millis(20)),
+                Err(e) => panic!("bridge not reachable: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_clients_are_removed_and_profiles_are_served() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let bridge = NinaBridge::start(port);
+        bridge.set_profiles(vec![(1, "Default".into()), (2, "OAG C8".into())], 2);
+        let sock = connect_retry(port);
+        sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(bridge.client_count(), 1);
+
+        (&sock).write_all(b"{\"method\":\"get_profile\",\"id\":3}\r\n").unwrap();
+        let mut r = String::new();
+        reader.read_line(&mut r).unwrap();
+        assert!(r.contains("\"OAG C8\"") && r.contains("\"id\":2"), "{r}");
+        (&sock).write_all(b"{\"method\":\"set_profile\",\"params\":[1],\"id\":4}\r\n").unwrap();
+        r.clear();
+        reader.read_line(&mut r).unwrap();
+        assert!(matches!(bridge.rx.recv_timeout(Duration::from_secs(1)), Ok(NinaCmd::SetProfile(1))));
+
+        drop(reader);
+        drop(sock);
+        let start = std::time::Instant::now();
+        while bridge.client_count() > 0 && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(bridge.client_count(), 0);
+    }
+
     #[test]
     fn phd2_jsonrpc_full_api_roundtrip() {
         // Freien Ephemeral-Port ermitteln, dann Bridge darauf starten
@@ -890,9 +1009,7 @@ mod tests {
         drop(probe);
 
         let bridge = NinaBridge::start(port);
-        thread::sleep(Duration::from_millis(80));
-
-        let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut sock = connect_retry(port);
         sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut reader = BufReader::new(sock.try_clone().unwrap());
 

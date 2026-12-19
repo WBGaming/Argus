@@ -141,11 +141,11 @@ impl MountProfile {
     }
 
     pub fn save(&self, dir: &str) -> Result<String> {
-        fs::create_dir_all(dir).with_context(|| format!("Konnte Ordner '{dir}' nicht anlegen"))?;
+        fs::create_dir_all(dir).with_context(|| crate::ui::i18n::l10n!("Could not create folder '{dir}'", "Konnte Ordner '{dir}' nicht anlegen", dir = dir))?;
         let fname = format!("{}.json", Self::safe_filename(&self.name));
         let path = Path::new(dir).join(&fname);
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(&path, json).with_context(|| format!("Schreibfehler: {}", path.display()))?;
+        fs::write(&path, json).with_context(|| crate::ui::i18n::l10n!("Write error: {}", "Schreibfehler: {}", path.display()))?;
         Ok(path.display().to_string())
     }
 
@@ -153,7 +153,7 @@ impl MountProfile {
         let fname = format!("{}.json", Self::safe_filename(name));
         let path = Path::new(dir).join(&fname);
         let txt = fs::read_to_string(&path)
-            .with_context(|| format!("Profil nicht gefunden: {}", path.display()))?;
+            .with_context(|| crate::ui::i18n::l10n!("Profile not found: {}", "Profil nicht gefunden: {}", path.display()))?;
         let prof: Self = serde_json::from_str(&txt)?;
         Ok(prof)
     }
@@ -587,21 +587,13 @@ impl AdaptivePpec {
         self.model_cos_dec = self.cur_cos_dec();
         self.relock_phase = RelockPhase::Locked;
         self.relock_ramp_frames = 0;
-        self.relock_status_text = if crate::ui::i18n::is_de() {
-            format!(
-                "Phase eingerastet (Δφ={:+.0}s, Skala {:.2}×, Sicherheit {:.0}%) — PPEC aktiv",
-                shift_s,
-                sc,
-                self.relock_confidence * 100.0
-            )
-        } else {
-            format!(
-                "Phase locked (Δφ={:+.0}s, scale {:.2}×, confidence {:.0}%) — PPEC active",
-                shift_s,
-                sc,
-                self.relock_confidence * 100.0
-            )
-        };
+        self.relock_status_text = crate::ui::i18n::l10n!(
+            "Phase locked (Δφ={:+.0}s, scale {:.2}×, confidence {:.0}%) — PPEC active",
+            "Phase eingerastet (Δφ={:+.0}s, Skala {:.2}×, Sicherheit {:.0}%) — PPEC aktiv",
+            shift_s,
+            sc,
+            self.relock_confidence * 100.0,
+        );
     }
 
     /// Bricht den Phase-Re-Lock auf Benutzerwunsch ab (übernimmt beste Phase bei Konfidenz >= 45%).
@@ -612,19 +604,12 @@ impl AdaptivePpec {
         let pts = self.relock_samples.clone();
         if self.relock_confidence >= 0.45 && pts.len() >= 10 {
             self.apply_locked_phase(self.relock_best_shift_s, self.relock_best_scale, &pts);
-            self.relock_status_text = if crate::ui::i18n::is_de() {
-                format!(
-                    "Manuell übernommen (Δφ={:+.0}s, Sicherheit {:.0}%)",
-                    self.relock_best_shift_s,
-                    self.relock_confidence * 100.0
-                )
-            } else {
-                format!(
-                    "Accepted manually (Δφ={:+.0}s, confidence {:.0}%)",
-                    self.relock_best_shift_s,
-                    self.relock_confidence * 100.0
-                )
-            };
+            self.relock_status_text = crate::ui::i18n::l10n!(
+                "Accepted manually (Δφ={:+.0}s, confidence {:.0}%)",
+                "Manuell übernommen (Δφ={:+.0}s, Sicherheit {:.0}%)",
+                self.relock_best_shift_s,
+                self.relock_confidence * 100.0,
+            );
         } else {
             self.relock_phase = RelockPhase::Inactive;
             self.relock_ramp_frames = 0;
@@ -663,19 +648,12 @@ impl AdaptivePpec {
 
         if self.relock_samples.len() < 8 || elapsed < 7.0 {
             self.relock_confidence = (elapsed / 22.0).clamp(0.0, 0.25) as f32;
-            self.relock_status_text = if crate::ui::i18n::is_de() {
-                format!(
-                    "Schnell-Re-Lock: sammle Daten ({:.0} s, {} Bilder)...",
-                    elapsed,
-                    self.relock_samples.len()
-                )
-            } else {
-                format!(
-                    "Fast Re-Lock: collecting data ({:.0} s, {} frames)...",
-                    elapsed,
-                    self.relock_samples.len()
-                )
-            };
+            self.relock_status_text = crate::ui::i18n::l10n!(
+                "Fast Re-Lock: collecting data ({:.0} s, {} frames)...",
+                "Schnell-Re-Lock: sammle Daten ({:.0} s, {} Bilder)...",
+                elapsed,
+                self.relock_samples.len(),
+            );
             return false;
         }
 
@@ -850,25 +828,15 @@ impl AdaptivePpec {
             self.relock_best_shift_s = fine_best_shift;
             self.relock_best_scale = fine_best_alpha;
             self.relock_confidence = conf;
-            self.relock_status_text = if crate::ui::i18n::is_de() {
-                format!(
-                    "Schnell-Re-Lock: {:.0}s | Sicherheit {:.0}% (R²={:.0}%, Peak {:.0}%, Δφ={:.0}s)",
-                    elapsed,
-                    conf * 100.0,
-                    r2_fit * 100.0,
-                    peak_mass * 100.0,
-                    fine_best_shift
-                )
-            } else {
-                format!(
-                    "Fast Re-Lock: {:.0}s | Confidence {:.0}% (R²={:.0}%, peak {:.0}%, Δφ={:.0}s)",
-                    elapsed,
-                    conf * 100.0,
-                    r2_fit * 100.0,
-                    peak_mass * 100.0,
-                    fine_best_shift
-                )
-            };
+            self.relock_status_text = crate::ui::i18n::l10n!(
+                "Fast Re-Lock: {:.0}s | Confidence {:.0}% (R²={:.0}%, peak {:.0}%, Δφ={:.0}s)",
+                "Schnell-Re-Lock: {:.0}s | Sicherheit {:.0}% (R²={:.0}%, Peak {:.0}%, Δφ={:.0}s)",
+                elapsed,
+                conf * 100.0,
+                r2_fit * 100.0,
+                peak_mass * 100.0,
+                fine_best_shift,
+            );
 
             let fast_lock =
                 elapsed >= 14.0 && self.relock_stable_hits >= 2 && peak_mass >= 0.74 && conf >= 0.76;
@@ -900,21 +868,13 @@ impl AdaptivePpec {
         // Fall B: Nur schneller Ritzel-PE (z. B. 12.2 s) vorhanden -> nach ~1.4 Zyklen (~17 s) fertig!
         let need_s = (self.signature.fast_period_s * 1.4).clamp(14.0, 24.0);
         self.relock_confidence = (elapsed / need_s).clamp(0.0, 1.0) as f32;
-        self.relock_status_text = if crate::ui::i18n::is_de() {
-            format!(
-                "Ritzel-Phase-Re-Lock: {:.0}/{:.0}s ({:.0}%)",
-                elapsed.min(need_s),
-                need_s,
-                self.relock_confidence * 100.0
-            )
-        } else {
-            format!(
-                "Pinion Phase Re-Lock: {:.0}/{:.0}s ({:.0}%)",
-                elapsed.min(need_s),
-                need_s,
-                self.relock_confidence * 100.0
-            )
-        };
+        self.relock_status_text = crate::ui::i18n::l10n!(
+            "Pinion Phase Re-Lock: {:.0}/{:.0}s ({:.0}%)",
+            "Ritzel-Phase-Re-Lock: {:.0}/{:.0}s ({:.0}%)",
+            elapsed.min(need_s),
+            need_s,
+            self.relock_confidence * 100.0,
+        );
         if elapsed >= need_s {
             let pts = self.relock_samples.clone();
             self.apply_locked_phase(0.0, 1.0, &pts);

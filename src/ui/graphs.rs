@@ -37,7 +37,7 @@ impl GuidingGraphPanel {
             history: VecDeque::with_capacity(MAX_BUFFER),
             y_scale: YScale::Arc2,
             window_len: 100,
-            show_sigma_band: true,
+            show_sigma_band: false,
             show_pulses: true,
         }
     }
@@ -51,6 +51,11 @@ impl GuidingGraphPanel {
 
     pub fn clear(&mut self) {
         self.history.clear();
+    }
+
+    /// Heap des Verlaufspuffers in Bytes.
+    pub fn heap_bytes(&self) -> u64 {
+        crate::memstat::deque_bytes(&self.history)
     }
 
     fn compute_rms(&self) -> (f32, f32, f32, f32) {
@@ -81,23 +86,26 @@ impl GuidingGraphPanel {
 
         // 1) Kopfzeile: RMS-Pillen & PHD2-Steuerelemente
         ui.horizontal(|ui| {
-            ui.strong("GUIDING");
+            ui.strong(t("Guiding", "Guiding"));
             ui.separator();
 
             rms_badge(ui, "RA RMS", &format!("{rms_ra:.2}\""), COL_RA);
             rms_badge(ui, "DEC RMS", &format!("{rms_dec:.2}\""), COL_DEC);
             rms_badge(
                 ui,
-                "TOTAL",
+                t("TOTAL", "TOTAL"),
                 &format!("{rms_tot:.2}\""),
                 Color32::from_rgb(163, 190, 140),
             );
-            rms_badge(
-                ui,
-                "Argus σ",
-                &format!("±{avg_sig:.2}\""),
-                Color32::from_rgb(235, 203, 139),
-            );
+            // Unsicherheit des Netzes: nur zusammen mit dem σ-Band (Standard aus)
+            if self.show_sigma_band {
+                rms_badge(
+                    ui,
+                    "Argus σ",
+                    &format!("±{avg_sig:.2}\""),
+                    Color32::from_rgb(235, 203, 139),
+                );
+            }
 
             if let Some(m) = latest {
                 ui.separator();
@@ -115,7 +123,11 @@ impl GuidingGraphPanel {
                     self.clear();
                 }
                 ui.checkbox(&mut self.show_pulses, t("Pulses", "Pulse"));
-                ui.checkbox(&mut self.show_sigma_band, t("±1σ Band", "±1σ-Band"));
+                ui.checkbox(&mut self.show_sigma_band, t("±1σ Band", "±1σ-Band"))
+                    .on_hover_text(t(
+                        "Shows how certain the neural network is about each star position: a band around the curve, the 'Argus σ' value and a circle in the target view. Wide band = uncertain measurement (e.g. clouds, poor seeing).",
+                        "Zeigt, wie sicher sich das neuronale Netz bei den Sternpositionen ist: ein Band um die Kurve, den Wert 'Argus σ' und einen Kreis in der Zielansicht. Breites Band = unsichere Messung (z. B. Wolken, schlechtes Seeing).",
+                    ));
                 ui.separator();
 
                 for (lbl, len) in [("200", 200usize), ("100", 100), ("50", 50)] {
@@ -125,7 +137,7 @@ impl GuidingGraphPanel {
 
                 ui.separator();
                 for (lbl, sc) in [
-                    ("Auto", YScale::Auto),
+                    (t("Auto", "Auto"), YScale::Auto),
                     ("±4\"", YScale::Arc4),
                     ("±2\"", YScale::Arc2),
                     ("±1\"", YScale::Arc1),
@@ -379,8 +391,8 @@ impl GuidingGraphPanel {
             painter.circle_filled(Pos2::new(px, py), dot_r, col);
         }
 
-        // Live 2σ-Kreis um den neuesten Punkt
-        if let Some(last) = self.history.back() {
+        // Live 2σ-Kreis um den neuesten Punkt (gehört zur σ-Anzeige)
+        if let Some(last) = self.history.back().filter(|_| self.show_sigma_band) {
             let px = center.x + (last.ra_arcsec / max_arcsec).clamp(-1.0, 1.0) * radius;
             let py = center.y - (last.dec_arcsec / max_arcsec).clamp(-1.0, 1.0) * radius;
             let sig_r = (last.sigma_ra_arcsec.hypot(last.sigma_dec_arcsec) * 2.0 / max_arcsec)

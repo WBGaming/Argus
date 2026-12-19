@@ -7,7 +7,7 @@ mod optics_nina;
 mod rotator;
 
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui;
 
 impl ArgusApp {
@@ -35,21 +35,13 @@ impl ArgusApp {
                 });
             });
             if !self.discovery.notes.is_empty() {
-                ui.small(if is_de() {
-                    format!(
-                        "Erkannt: {} | ASCOM COM: {} Kamera(s), {} Montierung(en)",
-                        self.discovery.notes.join(" • "),
-                        self.discovery.com_cameras.len(),
-                        self.discovery.com_mounts.len()
-                    )
-                } else {
-                    format!(
-                        "Detected: {} | ASCOM COM: {} camera(s), {} mount(s)",
-                        self.discovery.notes.join(" • "),
-                        self.discovery.com_cameras.len(),
-                        self.discovery.com_mounts.len()
-                    )
-                });
+                ui.small(l10n!(
+                    "Detected: {} | ASCOM COM: {} camera(s), {} mount(s)",
+                    "Erkannt: {} | ASCOM COM: {} Kamera(s), {} Montierung(en)",
+                    self.discovery.notes.join(" • "),
+                    self.discovery.com_cameras.len(),
+                    self.discovery.com_mounts.len(),
+                ));
             }
             if ui
                 .checkbox(

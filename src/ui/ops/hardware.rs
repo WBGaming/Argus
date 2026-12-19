@@ -9,7 +9,7 @@ use crate::hardware::rotator::RotatorProtocol;
 use crate::hardware::telescope::MountCmd;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::{append_session_log, write_u16_fits};
-use crate::ui::i18n::is_de;
+use crate::ui::i18n::l10n;
 use crate::ui::wizard::CalibMatrix;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -122,11 +122,11 @@ impl ArgusApp {
                 gain: self.cfg.hardware.camera_gain,
             },
         };
-        let msg = if is_de() {
-            format!("Verbinde Kamera neu ({})...", self.camera_protocol.label())
-        } else {
-            format!("Reconnecting camera ({})...", self.camera_protocol.label())
-        };
+        let msg = l10n!(
+            "Reconnecting camera ({})...",
+            "Verbinde Kamera neu ({})...",
+            self.camera_protocol.label(),
+        );
         append_session_log("INFO", &msg);
         self.status_line = msg;
         let _ = self.cam_worker.tx.send(CameraCmd::Connect(target));
@@ -155,11 +155,11 @@ impl ArgusApp {
             },
             MountProtocol::OnCameraSt4 => unreachable!(),
         };
-        let msg = if is_de() {
-            format!("Verbinde Montierung neu ({})...", self.mount_protocol.label())
-        } else {
-            format!("Reconnecting mount ({})...", self.mount_protocol.label())
-        };
+        let msg = l10n!(
+            "Reconnecting mount ({})...",
+            "Verbinde Montierung neu ({})...",
+            self.mount_protocol.label(),
+        );
         append_session_log("INFO", &msg);
         self.status_line = msg;
         let _ = self.mount_worker.tx.send(MountCmd::Connect(target));
@@ -175,17 +175,17 @@ impl ArgusApp {
                 let stale_s = now.duration_since(last_t).as_secs_f64();
                 if stale_s >= timeout_s && !self.cam_watchdog_tripped {
                     self.cam_watchdog_tripped = true;
-                    let msg = if is_de() {
-                        format!("Kamera-Watchdog: Seit {:.0} s kein Bild (USB/Treiber hängt?) — Neuverbindung empfohlen", stale_s)
-                    } else {
-                        format!("Camera Watchdog: No frame for {:.0} s (USB/driver hung?) — reconnect recommended", stale_s)
-                    };
+                    let msg = l10n!(
+                        "Camera Watchdog: No frame for {:.0} s (USB/driver hung?) — reconnect recommended",
+                        "Kamera-Watchdog: Seit {:.0} s kein Bild (USB/Treiber hängt?) — Neuverbindung empfohlen",
+                        stale_s,
+                    );
                     append_session_log("WATCHDOG_CAM", &msg);
-                    let reason = if is_de() {
-                        format!("seit {stale_s:.0} s kein Bild")
-                    } else {
-                        format!("no frame for {stale_s:.0} s")
-                    };
+                    let reason = l10n!(
+                        "no frame for {stale_s:.0} s",
+                        "seit {stale_s:.0} s kein Bild",
+                        stale_s = stale_s,
+                    );
                     if !self.start_camera_reconnect(reason) {
                         self.last_error = Some(msg.clone());
                         self.status_line = format!("⚠ {msg}");
@@ -203,17 +203,17 @@ impl ArgusApp {
                 let stale_s = now.duration_since(last_hb).as_secs_f64();
                 if stale_s >= 15.0 && !self.mount_watchdog_tripped {
                     self.mount_watchdog_tripped = true;
-                    let msg = if is_de() {
-                        format!("Montierungs-Watchdog: Seit {:.0} s keine Telemetrie — Verbindung prüfen", stale_s)
-                    } else {
-                        format!("Mount Watchdog: No telemetry for {:.0} s — check connection", stale_s)
-                    };
+                    let msg = l10n!(
+                        "Mount Watchdog: No telemetry for {:.0} s — check connection",
+                        "Montierungs-Watchdog: Seit {:.0} s keine Telemetrie — Verbindung prüfen",
+                        stale_s,
+                    );
                     append_session_log("WATCHDOG_MOUNT", &msg);
-                    let reason = if is_de() {
-                        format!("seit {stale_s:.0} s keine Telemetrie")
-                    } else {
-                        format!("no telemetry for {stale_s:.0} s")
-                    };
+                    let reason = l10n!(
+                        "no telemetry for {stale_s:.0} s",
+                        "seit {stale_s:.0} s keine Telemetrie",
+                        stale_s = stale_s,
+                    );
                     if !self.start_mount_reconnect(reason) {
                         self.last_error = Some(msg.clone());
                         self.status_line = format!("⚠ {msg}");
@@ -245,11 +245,11 @@ impl ArgusApp {
         let fits_path = std::path::PathBuf::from(format!("logs/diag_starlost_{secs}.fits"));
         let txt_path = std::path::PathBuf::from(format!("logs/diag_starlost_{secs}.txt"));
         if let Err(e) = write_u16_fits(&fits_path, frame) {
-            append_session_log("ERROR", &format!("Diagnose-FITS Schreibfehler: {e}"));
+            append_session_log("ERROR", &format!("Diagnostic FITS write error: {e}"));
             return;
         }
         let sidecar = format!(
-            "Argus Star-Lost Diagnose\nGrund: {reason}\nFrame-ID: {}\nGröße: {}x{}\nBelichtung: {:.3} s\nWolken-Dauer: {:.1} s\nAktives Modell: {}\nRA: {:.3} h | Dec: {:+.2}° | Pier: {}\nPlate-Scale: {:.3}\"/px\n",
+            "Argus star-lost diagnostics\nReason: {reason}\nFrame ID: {}\nSize: {}x{}\nExposure: {:.3} s\nCloud duration: {:.1} s\nActive model: {}\nRA: {:.3} h | Dec: {:+.2}° | Pier: {}\nPlate scale: {:.3}\"/px\n",
             frame.frame_id,
             frame.width,
             frame.height,
@@ -264,7 +264,7 @@ impl ArgusApp {
         let _ = std::fs::write(&txt_path, sidecar);
         append_session_log(
             "DIAG_DUMP",
-            &format!("Star-Lost Diagnose-FITS gespeichert: {}", fits_path.display()),
+            &format!("Star-lost diagnostic FITS saved: {}", fits_path.display()),
         );
     }
 }

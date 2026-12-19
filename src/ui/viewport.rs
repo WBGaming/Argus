@@ -1,6 +1,6 @@
 use crate::hardware::CameraFrame;
 use crate::orchestrator::fusion::TrackSlot;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::vision::detector::DetectedStar;
 use eframe::egui;
 use rayon::prelude::*;
@@ -59,6 +59,25 @@ impl LiveViewport {
             last_frame: None,
             rendered_settings: (true, true, DEFAULT_STRETCH_TARGET_BG),
         }
+    }
+
+    /// (letztes Rohbild im RAM, Texturen in Bytes). Texturen liegen beim Grafiktreiber und werden
+    /// mit 4 Byte pro Pixel (RGBA) gerechnet.
+    pub fn memory_bytes(&self) -> (u64, u64) {
+        let frame = self
+            .last_frame
+            .as_ref()
+            .map(|f| crate::memstat::vec_bytes(&f.pixels))
+            .unwrap_or(0);
+        let tex = [&self.texture, &self.psf_mean_tex, &self.psf_std_tex, &self.zoom_tex]
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                let [w, h] = t.resolution();
+                (w * h * 4) as u64
+            })
+            .sum();
+        (frame, tex)
     }
 
     fn display_settings(&self) -> (bool, bool, f32) {
@@ -194,6 +213,11 @@ impl LiveViewport {
                 egui::TextureOptions::LINEAR,
             ));
         }
+    }
+
+    /// Ob schon ein Kamerabild angezeigt werden kann.
+    pub fn has_image(&self) -> bool {
+        self.texture.is_some()
     }
 
     pub fn show(
@@ -415,15 +439,11 @@ impl LiveViewport {
         // Warnhinweis bei überbelichtetem / gesättigtem Sensor (z.B. Tageslicht-Test ohne Kappe)
         if self.last_saturated_frac >= 0.25 || self.last_median_norm >= 0.88 {
             let pct = (self.last_saturated_frac * 100.0).round().clamp(0.0, 100.0);
-            let warn_txt = if is_de() {
-                format!(
-                    "⚠ Sensor überbelichtet ({pct:.0} % geclippt) — Belichtung oder Gain reduzieren"
-                )
-            } else {
-                format!(
-                    "⚠ Sensor saturated ({pct:.0}% clipped) — reduce exposure or gain"
-                )
-            };
+            let warn_txt = l10n!(
+                "⚠ Sensor saturated ({pct:.0}% clipped) — reduce exposure or gain",
+                "⚠ Sensor überbelichtet ({pct:.0} % geclippt) — Belichtung oder Gain reduzieren",
+                pct = pct,
+            );
             let pill_w = 430.0_f32.min((rect.width() - 16.0).max(180.0));
             let pill_rect = egui::Rect::from_center_size(
                 egui::pos2(rect.center().x, rect.min.y + 44.0),
@@ -494,11 +514,12 @@ impl LiveViewport {
                 painter.text(
                     egui::pos2(card_rect.min.x + pad, card_rect.min.y + pad - 1.0),
                     egui::Align2::LEFT_TOP,
-                    if is_de() {
-                        format!("🗺 2D-Seeing-Karte (#{slot_id} · {frames} Fr.)")
-                    } else {
-                        format!("🗺 2D Seeing Map (#{slot_id} · {frames} fr.)")
-                    },
+                    l10n!(
+                        "🗺 2D Seeing Map (#{slot_id} · {frames} fr.)",
+                        "🗺 2D-Seeing-Karte (#{slot_id} · {frames} Fr.)",
+                        slot_id = slot_id,
+                        frames = frames,
+                    ),
                     egui::FontId::proportional(11.0),
                     egui::Color32::from_rgb(200, 220, 240),
                 );
@@ -818,21 +839,19 @@ fn draw_ai_xray_overlay(
         painter.text(
             egui::pos2(hud_rect.min.x + 8.0, hud_rect.min.y + 21.0),
             egui::Align2::LEFT_TOP,
-            if is_de() {
-                format!(
-                    "Slots: {n_act}/{n_tot} aktiv ({n_gated} gated)\nØ CNN σ: {avg_sx:.3} / {avg_sy:.3} px\nHive Konsens: Δ({:+.2}, {:+.2}) px\nTop-Gewicht: #{top_id} ({:.0}%)",
-                    fused_delta_px.0,
-                    fused_delta_px.1,
-                    max_w * 100.0
-                )
-            } else {
-                format!(
-                    "Slots: {n_act}/{n_tot} active ({n_gated} gated)\nAvg CNN σ: {avg_sx:.3} / {avg_sy:.3} px\nHive Consensus: Δ({:+.2}, {:+.2}) px\nTop Weight: #{top_id} ({:.0}%)",
-                    fused_delta_px.0,
-                    fused_delta_px.1,
-                    max_w * 100.0
-                )
-            },
+            l10n!(
+                "Slots: {n_act}/{n_tot} active ({n_gated} gated)\nAvg CNN σ: {avg_sx:.3} / {avg_sy:.3} px\nHive Consensus: Δ({:+.2}, {:+.2}) px\nTop Weight: #{top_id} ({:.0}%)",
+                "Slots: {n_act}/{n_tot} aktiv ({n_gated} gated)\nØ CNN σ: {avg_sx:.3} / {avg_sy:.3} px\nHive Konsens: Δ({:+.2}, {:+.2}) px\nTop-Gewicht: #{top_id} ({:.0}%)",
+                fused_delta_px.0,
+                fused_delta_px.1,
+                max_w * 100.0,
+                n_act = n_act,
+                n_tot = n_tot,
+                n_gated = n_gated,
+                avg_sx = avg_sx,
+                avg_sy = avg_sy,
+                top_id = top_id,
+            ),
             egui::FontId::monospace(9.5),
             egui::Color32::from_rgb(205, 220, 235),
         );

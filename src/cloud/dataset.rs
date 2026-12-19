@@ -13,7 +13,7 @@
 //! erfolgreich gesendete Teile werden lokal gelöscht, der Rest bleibt für den nächsten Start liegen.
 
 use super::CloudHubState;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -537,7 +537,7 @@ fn open_append(path: &Path) -> Result<BufWriter<File>> {
         .create(true)
         .append(true)
         .open(path)
-        .with_context(|| format!("Kann {} nicht öffnen", path.display()))?;
+        .with_context(|| crate::ui::i18n::l10n!("Cannot open {}", "Kann {} nicht öffnen", path.display()))?;
     Ok(BufWriter::with_capacity(256 * 1024, f))
 }
 
@@ -860,11 +860,12 @@ pub fn spawn_upload_pending(
                     {
                         let mut st = state.lock().unwrap();
                         st.progress = i as f32 / total as f32;
-                        st.status_message = if is_de() {
-                            format!("Sende Trainingsdaten: Teil {}/{}...", i + 1, total)
-                        } else {
-                            format!("Uploading training data: part {}/{}...", i + 1, total)
-                        };
+                        st.status_message = l10n!(
+                            "Uploading training data: part {}/{}...",
+                            "Sende Trainingsdaten: Teil {}/{}...",
+                            i + 1,
+                            total,
+                        );
                     }
                     let res = (|| -> Result<()> {
                         let body = build_part_zip(part)?;
@@ -901,19 +902,20 @@ pub fn spawn_upload_pending(
         st.progress = 1.0;
         match error {
             None => {
-                st.status_message = if is_de() {
-                    format!("✓ Danke! {sent} Teil(e) Trainingsdaten gesendet.")
-                } else {
-                    format!("✓ Thank you! {sent} training data part(s) uploaded.")
-                };
+                st.status_message = l10n!(
+                    "✓ Thank you! {sent} training data part(s) uploaded.",
+                    "✓ Danke! {sent} Teil(e) Trainingsdaten gesendet.",
+                    sent = sent,
+                );
                 st.last_error = None;
             }
             Some(e) => {
-                st.status_message = if is_de() {
-                    format!("{sent}/{total} Teile gesendet, Rest bleibt lokal gespeichert.")
-                } else {
-                    format!("{sent}/{total} parts uploaded, the rest stays on disk.")
-                };
+                st.status_message = l10n!(
+                    "{sent}/{total} parts uploaded, the rest stays on disk.",
+                    "{sent}/{total} Teile gesendet, Rest bleibt lokal gespeichert.",
+                    sent = sent,
+                    total = total,
+                );
                 st.last_error = Some(format!("{}: {e}", t("Upload error", "Upload-Fehler")));
             }
         }

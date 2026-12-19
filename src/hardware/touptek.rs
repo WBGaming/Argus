@@ -240,7 +240,8 @@ fn load_sdk_from(path: &Path) -> Result<ToupSdk> {
                             "Symbol {cap_prefix}_{} missing in {}",
                             "Symbol {cap_prefix}_{} fehlt in {}",
                             $suffix,
-                            path.display()
+                            path.display(),
+                            cap_prefix = cap_prefix,
                         )
                     })?;
                 *s
@@ -297,7 +298,8 @@ fn get_sdk() -> Result<Arc<ToupSdk>> {
         }
         Err(crate::ui::i18n::l10n!(
             "toupcam.dll / libtoupcam.so not found ({last_err})",
-            "toupcam.dll / libtoupcam.so nicht gefunden ({last_err})"
+            "toupcam.dll / libtoupcam.so nicht gefunden ({last_err})",
+            last_err = last_err,
         ))
     });
     match cached {
@@ -616,7 +618,9 @@ impl CameraBackend for ToupTekCamera {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "Toupcam_ST4PlusGuide(dir={direction}, {dur}ms) failed (hr=0x{:08x})",
                 "Toupcam_ST4PlusGuide(dir={direction}, {dur}ms) fehlgeschlagen (hr=0x{:08x})",
-                hr as u32
+                hr as u32,
+                direction = direction,
+                dur = dur,
             )));
         }
         Ok(())
@@ -666,7 +670,8 @@ impl CameraBackend for ToupTekCamera {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "Toupcam_put_ExpoAGain({clamped}) failed (hr=0x{:08x})",
                 "Toupcam_put_ExpoAGain({clamped}) fehlgeschlagen (hr=0x{:08x})",
-                hr as u32
+                hr as u32,
+                clamped = clamped,
             )));
         }
         if let Some(info) = self.info.as_mut() {

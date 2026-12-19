@@ -73,6 +73,8 @@ impl HiveEngine {
     /// Lädt eine bestimmte Hive-Generation (`variant` = Modell-ID aus [`HIVE_VARIANTS`]).
     /// Leer oder nicht installiert: automatisch die neueste vorhandene.
     pub fn reload_variant(&mut self, env: &Environment, variant: &str) -> Result<()> {
+        let _mem = crate::memstat::Measure::set(crate::memstat::Meter::HiveLoad);
+        crate::memstat::reset_meter(crate::memstat::Meter::HiveInfer);
         self.last_error = None;
         let chosen = HIVE_VARIANTS
             .iter()
@@ -86,7 +88,7 @@ impl HiveEngine {
             Some(p) => p,
             None => {
                 self.session = None;
-                let msg = "Datei nicht gefunden: models/argus_hive_v3.onnx".to_string();
+                let msg = crate::ui::i18n::t("File not found: models/argus_hive_v3.onnx", "Datei nicht gefunden: models/argus_hive_v3.onnx").to_string();
                 self.last_error = Some(msg.clone());
                 anyhow::bail!(msg);
             }
@@ -144,24 +146,25 @@ impl HiveEngine {
     }
 
     pub fn infer(&mut self, n_stars: usize, features: Vec<f32>) -> Result<HiveOutput> {
+        let _mem = crate::memstat::Measure::add(crate::memstat::Meter::HiveInfer);
         let sess = self
             .session
             .as_mut()
-            .context("Argus Hive Modell ist nicht geladen")?;
+            .context(crate::ui::i18n::t("Argus Hive model is not loaded", "Argus Hive Modell ist nicht geladen"))?;
 
         let fdim = self.feature_dim.max(7);
         let input = Tensor::from_array(([1usize, n_stars, fdim], features))
-            .map_err(|e| anyhow::anyhow!("Hive Input-Tensor Fehler: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Hive input tensor error: {e}"))?;
         let outputs = sess
             .run(ort::inputs![input])
-            .map_err(|e| anyhow::anyhow!("Hive Inferenz Fehler: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Hive inference error: {e}"))?;
 
         let (_, fused_slice) = outputs[0]
             .try_extract_tensor::<f32>()
-            .map_err(|e| anyhow::anyhow!("Hive Output 0 Fehler: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Hive output 0 error: {e}"))?;
         let (_, weights_slice) = outputs[1]
             .try_extract_tensor::<f32>()
-            .map_err(|e| anyhow::anyhow!("Hive Output 1 Fehler: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Hive output 1 error: {e}"))?;
 
         Ok(HiveOutput {
             dx_px: fused_slice[0],

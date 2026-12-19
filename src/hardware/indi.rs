@@ -83,24 +83,26 @@ impl IndiSession {
             .with_context(|| {
                 crate::ui::i18n::l10n!(
                     "Could not resolve INDI host '{addr_str}'",
-                    "INDI-Host '{addr_str}' konnte nicht aufgelöst werden"
+                    "INDI-Host '{addr_str}' konnte nicht aufgelöst werden",
+                    addr_str = addr_str,
                 )
             })?
             .next()
             .ok_or_else(|| {
                 anyhow!(crate::ui::i18n::l10n!(
                     "No network address for '{addr_str}'",
-                    "Keine Netzwerkadresse für '{addr_str}'"
+                    "Keine Netzwerkadresse für '{addr_str}'",
+                    addr_str = addr_str,
                 ))
             })?;
 
         let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))
             .with_context(|| {
-                if crate::ui::i18n::is_de() {
-                    format!("INDI-Verbindung zu {addr_str} fehlgeschlagen")
-                } else {
-                    format!("INDI connection to {addr_str} failed")
-                }
+                crate::ui::i18n::l10n!(
+                    "INDI connection to {addr_str} failed",
+                    "INDI-Verbindung zu {addr_str} fehlgeschlagen",
+                    addr_str = addr_str,
+                )
             })?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
@@ -300,7 +302,7 @@ impl IndiSession {
                 let err = guard
                     .last_error
                     .clone()
-                    .unwrap_or_else(|| "INDI-Verbindung unterbrochen".into());
+                    .unwrap_or_else(|| crate::ui::i18n::t("INDI connection lost", "INDI-Verbindung unterbrochen").into());
                 return Err(anyhow!("{err}"));
             }
             let rem = deadline.saturating_duration_since(Instant::now());
@@ -316,7 +318,9 @@ impl IndiSession {
         }
         Err(anyhow!(crate::ui::i18n::l10n!(
             "INDI timeout waiting for image BLOB ({device}.{prop})",
-            "INDI Timeout beim Warten auf Bild-BLOB ({device}.{prop})"
+            "INDI Timeout beim Warten auf Bild-BLOB ({device}.{prop})",
+            device = device,
+            prop = prop,
         )))
     }
 
@@ -324,7 +328,8 @@ impl IndiSession {
         if !self.wait_for_prop(device, "CONNECTION", Duration::from_secs(3)) {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "INDI device '{device}' was not reported by the server (check the device name).",
-                "INDI-Gerät '{device}' wurde vom Server nicht gemeldet (Gerätename prüfen!)."
+                "INDI-Gerät '{device}' wurde vom Server nicht gemeldet (Gerätename prüfen!).",
+                device = device,
             )));
         }
         if self.get_switch(device, "CONNECTION", "CONNECT") != Some(true) {
@@ -343,7 +348,8 @@ impl IndiSession {
             if self.get_switch(device, "CONNECTION", "CONNECT") != Some(true) {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "INDI device '{device}' could not be switched to CONNECT=On.",
-                    "INDI-Gerät '{device}' konnte nicht auf CONNECT=On geschaltet werden."
+                    "INDI-Gerät '{device}' konnte nicht auf CONNECT=On geschaltet werden.",
+                    device = device,
                 )));
             }
         }
@@ -763,8 +769,12 @@ pub fn decode_indi_blob_to_frame(
 pub fn parse_fits_image(data: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     if data.len() < 2880 {
         return Err(anyhow!(
-            "FITS-Daten zu kurz ({} Bytes, min. 2880)",
-            data.len()
+            "{}",
+            crate::ui::i18n::l10n!(
+                "FITS data too short ({} bytes, min. 2880)",
+                "FITS-Daten zu kurz ({} Bytes, min. 2880)",
+                data.len()
+            )
         ));
     }
 
@@ -845,10 +855,14 @@ pub fn parse_fits_image(data: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
             "FITS-Header enthält kein END-Keyword"
         ))
     })?;
-    if naxis < 2 || naxis1 == 0 || naxis2 == 0 {
+    // Riesige Maße aus einem fehlerhaften Header würden beim Multiplizieren überlaufen
+    if naxis < 2 || naxis1 == 0 || naxis2 == 0 || naxis1 > 32_768 || naxis2 > 32_768 || naxis3 > 4 {
         return Err(anyhow!(crate::ui::i18n::l10n!(
             "Invalid FITS image dimensions: NAXIS={naxis}, {naxis1}x{naxis2}",
-            "Ungültige FITS-Bilddimensionen: NAXIS={naxis}, {naxis1}x{naxis2}"
+            "Ungültige FITS-Bilddimensionen: NAXIS={naxis}, {naxis1}x{naxis2}",
+            naxis = naxis,
+            naxis1 = naxis1,
+            naxis2 = naxis2,
         )));
     }
     let planes = if naxis >= 3 { naxis3 } else { 1 };
@@ -856,7 +870,8 @@ pub fn parse_fits_image(data: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     if bpp == 0 {
         return Err(anyhow!(crate::ui::i18n::l10n!(
             "Invalid FITS BITPIX={bitpix}",
-            "Ungültiges FITS BITPIX={bitpix}"
+            "Ungültiges FITS BITPIX={bitpix}",
+            bitpix = bitpix,
         )));
     }
 
@@ -1304,7 +1319,8 @@ fn send_indi_pulse(
         ),
         _ => Err(anyhow!(crate::ui::i18n::l10n!(
             "Invalid pulse guide direction: {direction}",
-            "Ungültige PulseGuide-Richtung: {direction}"
+            "Ungültige PulseGuide-Richtung: {direction}",
+            direction = direction,
         ))),
     }
 }
@@ -1459,6 +1475,12 @@ impl MountBackend for IndiMount {
             .unwrap_or(false);
         state.is_pulse_guiding = ns_busy || we_busy;
 
+        if let Some(lat) = sess
+            .get_number(&self.device, "GEOGRAPHIC_COORD", "LAT")
+            .filter(|v| v.abs() <= 90.0)
+        {
+            state.site_latitude_deg = Some(lat);
+        }
         let lon = sess
             .get_number(&self.device, "GEOGRAPHIC_COORD", "LONG")
             .unwrap_or(10.0);

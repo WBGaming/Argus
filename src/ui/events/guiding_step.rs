@@ -11,7 +11,7 @@ use crate::ui::star_tracking::measure_local_star;
 use crate::orchestrator::fusion::GuideMeasurement;
 use crate::ui::ArgusApp;
 use crate::ui::helpers::append_session_log;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::star_tracking::CometPhase;
 use crate::vision::detector::detect_stars;
 use std::time::Instant;
@@ -24,6 +24,9 @@ impl ArgusApp {
         // Wolken unterbrechen die Messung des Guiding Assistant: bisherige Daten auswerten
         if self.assistant.is_some() {
             self.finish_assistant();
+        }
+        if self.polar_run.is_some() {
+            self.finish_polar_run();
         }
         let lost_t0 = *self.cloud_lost_since.get_or_insert_with(Instant::now);
         let cloud_s = lost_t0.elapsed().as_secs_f64();
@@ -105,17 +108,18 @@ impl ArgusApp {
                 );
             }
             self.status_line = if cloud_s <= 180.0 {
-                if is_de() {
-                    format!("☁ Wolken-Überbrückung (Blind PPEC + Drift, {:.0}s | {} Pulse)", cloud_s, self.cloud_coasting_pulses)
-                } else {
-                    format!("☁ Cloud Coasting (Blind PPEC + Drift, {:.0}s | {} pulses)", cloud_s, self.cloud_coasting_pulses)
-                }
+                l10n!(
+                    "☁ Cloud Coasting (Blind PPEC + Drift, {:.0}s | {} pulses)",
+                    "☁ Wolken-Überbrückung (Blind PPEC + Drift, {:.0}s | {} Pulse)",
+                    cloud_s,
+                    self.cloud_coasting_pulses,
+                )
             } else {
-                let err_msg = if is_de() {
-                    format!("Sternverlust-Fehler: Wolken > 180s — Überbrückung pausiert ({:.0}s)", cloud_s)
-                } else {
-                    format!("Star-Lost Error: Clouds > 180s — blind coasting paused ({:.0}s)", cloud_s)
-                };
+                let err_msg = l10n!(
+                    "Star-Lost Error: Clouds > 180s — blind coasting paused ({:.0}s)",
+                    "Sternverlust-Fehler: Wolken > 180s — Überbrückung pausiert ({:.0}s)",
+                    cloud_s,
+                );
                 if self.last_error.is_none() {
                     append_session_log("ERROR", &err_msg);
                     self.last_error = Some(err_msg.clone());
@@ -124,18 +128,18 @@ impl ArgusApp {
                 format!("☁ {err_msg}")
             };
         } else {
-            self.status_line = if is_de() {
-                format!("☁ Alle Sterne verdeckt ({:.0}s) — warte auf klare Sicht...", cloud_s)
-            } else {
-                format!("☁ All stars obscured ({:.0}s) — waiting for clear sky...", cloud_s)
-            };
+            self.status_line = l10n!(
+                "☁ All stars obscured ({:.0}s) — waiting for clear sky...",
+                "☁ Alle Sterne verdeckt ({:.0}s) — warte auf klare Sicht...",
+                cloud_s,
+            );
             // Ohne Blind-Coasting: nach 8 s echtem Totalverlust in Error-State + 1× Diagnose-FITS!
             if cloud_s >= 8.0 && !self.paused && !self.sidereal_relock_active {
-                let err_msg = if is_de() {
-                    format!("Sternverlust-Fehler: Alle Sterne seit {:.0}s verloren (Wolken-Überbrückung aus)", cloud_s)
-                } else {
-                    format!("Star-Lost Error: All stars lost for {:.0}s (cloud coasting disabled)", cloud_s)
-                };
+                let err_msg = l10n!(
+                    "Star-Lost Error: All stars lost for {:.0}s (cloud coasting disabled)",
+                    "Sternverlust-Fehler: Alle Sterne seit {:.0}s verloren (Wolken-Überbrückung aus)",
+                    cloud_s,
+                );
                 if self.last_error.is_none() {
                     append_session_log("ERROR", &err_msg);
                     self.last_error = Some(err_msg.clone());
@@ -354,6 +358,15 @@ impl ArgusApp {
                 ga.push(self.master_clock.elapsed().as_secs_f64(), ra_m, dec_m);
                 self.controller.params.enabled = false;
             }
+            // Polausrichtung: DEC-Drift frei laufen lassen, RA weiter führen. Ein Dither
+            // verschiebt den Lock-Punkt und würde die Gerade zerreißen: dann abbrechen.
+            if self.polar_run.is_some() && self.settling.is_some() {
+                self.cancel_polar_run(t("dither during the measurement", "Dither während der Messung"));
+            }
+            if let Some(run) = self.polar_run.as_mut() {
+                run.run.push(self.master_clock.elapsed().as_secs_f64(), dec_m);
+            }
+            self.controller.dec_output_paused = self.polar_run.is_some();
             // Umschaltbare zeitliche Korrektur: Klassisch (Kalman) vs. Stage-3 KI-Korrektor
             let (eff_ra, eff_dec) = match self.temporal_mode {
                 TemporalMode::ClassicKalman => {
@@ -550,6 +563,11 @@ impl ArgusApp {
             {
                 self.finish_assistant();
             }
+            if self.polar_run.as_ref().is_some_and(|r| {
+                r.run.duration_s() >= crate::control::polar_drift::MAX_DURATION_S
+            }) {
+                self.finish_polar_run();
+            }
         } else {
             self.last_applied_ra_arcsec = 0.0;
             self.last_applied_dec_arcsec = 0.0;
@@ -687,15 +705,11 @@ impl ArgusApp {
 pub(in crate::ui) fn calib_warning_text(w: CalibWarning) -> String {
     match w {
         CalibWarning::Rotated { angle_deg } => {
-            if is_de() {
-                format!(
-                    "Kamera-Drehung erkannt: Korrekturen wirken um etwa {angle_deg:+.0}° verdreht. Wurde die Kamera gedreht oder umgebaut? Bitte neu kalibrieren."
-                )
-            } else {
-                format!(
-                    "Camera rotation detected: corrections act about {angle_deg:+.0}° off. Was the camera rotated or remounted? Please recalibrate."
-                )
-            }
+            l10n!(
+                "Camera rotation detected: corrections act about {angle_deg:+.0}° off. Was the camera rotated or remounted? Please recalibrate.",
+                "Kamera-Drehung erkannt: Korrekturen wirken um etwa {angle_deg:+.0}° verdreht. Wurde die Kamera gedreht oder umgebaut? Bitte neu kalibrieren.",
+                angle_deg = angle_deg,
+            )
         }
         CalibWarning::Mirrored => t(
             "DEC corrections act in the wrong direction (e.g. after a meridian flip or a changed mount setting). Please recalibrate.",
@@ -712,15 +726,11 @@ pub(in crate::ui) fn limit_warning_text(ra: bool, dec: bool, max_ra: u32, max_de
         (true, false) => format!("RA ({max_ra} ms)"),
         _ => format!("DEC ({max_dec} ms)"),
     };
-    if is_de() {
-        format!(
-            "{axes}: Pulse liegen wiederholt am Maximum. Maximalpuls erhöhen oder Guide-Rate und Kalibrierung prüfen."
-        )
-    } else {
-        format!(
-            "{axes}: pulses repeatedly hit the maximum. Raise the max pulse or check guide rate and calibration."
-        )
-    }
+    l10n!(
+        "{axes}: pulses repeatedly hit the maximum. Raise the max pulse or check guide rate and calibration.",
+        "{axes}: Pulse liegen wiederholt am Maximum. Maximalpuls erhöhen oder Guide-Rate und Kalibrierung prüfen.",
+        axes = axes,
+    )
 }
 
 impl ArgusApp {

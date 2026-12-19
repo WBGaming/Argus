@@ -1,7 +1,7 @@
 //! Laufzeit-Profiling pro Kamerabild: wie lange Auslesen, Kalibrierung, Sternverfolgung,
 //! KI-Stufen, Regelung, Anzeige und Oberfläche dauern. Wird im Performance-Tab gezeigt.
 
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::collections::VecDeque;
 
@@ -117,6 +117,11 @@ impl Profiler {
         self.history.clear();
     }
 
+    /// Heap des Verlaufspuffers in Bytes.
+    pub fn heap_bytes(&self) -> u64 {
+        crate::memstat::deque_bytes(&self.history)
+    }
+
     /// Diagramm (gestapelte Balken pro Bild) plus Tabelle mit Mittel, Maximum und Anteil.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -124,11 +129,11 @@ impl Profiler {
             if ui.button(t("Clear", "Leeren")).clicked() {
                 self.clear();
             }
-            ui.small(if is_de() {
-                format!("Letzte {} Kamerabilder", self.history.len())
-            } else {
-                format!("Last {} camera frames", self.history.len())
-            });
+            ui.small(l10n!(
+                "Last {} camera frames",
+                "Letzte {} Kamerabilder",
+                self.history.len(),
+            ));
         });
 
         if self.history.is_empty() {

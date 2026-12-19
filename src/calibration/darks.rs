@@ -280,7 +280,7 @@ impl MasterDarkProfile {
             buf.extend_from_slice(&v.to_le_bytes());
         }
         fs::write(&path, buf).with_context(|| {
-            format!("Konnte Dark-Profil nicht speichern: {}", path.display())
+            crate::ui::i18n::l10n!("Could not save dark profile: {}", "Konnte Dark-Profil nicht speichern: {}", path.display())
         })?;
         Ok(path)
     }
@@ -312,7 +312,7 @@ impl MasterDarkProfile {
         let n_pix = width.saturating_mul(height);
         let expect_bytes = header_len + bad_len * 8 + n_pix * 4;
         if raw.len() < expect_bytes {
-            bail!("Dark-Datei unvollständig");
+            bail!("{}", crate::ui::i18n::t("Dark file incomplete", "Dark-Datei unvollständig"));
         }
 
         let mut off = header_len;
@@ -468,7 +468,7 @@ impl DarkHeader {
 
     fn parse(raw: &[u8]) -> Result<Self> {
         if raw.len() < 40 {
-            bail!("Dark-Datei zu kurz");
+            bail!("{}", crate::ui::i18n::t("Dark file too short", "Dark-Datei zu kurz"));
         }
         let rd_u32 = |off: usize| u32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
         let rd_f32 = |off: usize| f32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
@@ -477,7 +477,7 @@ impl DarkHeader {
             let v3 = magic == DARK_MAGIC_V3;
             let need = if v3 { HEADER_V3_LEN } else { 48 };
             if raw.len() < need {
-                bail!("Dark-Header unvollständig");
+                bail!("{}", crate::ui::i18n::t("Dark header incomplete", "Dark-Header unvollständig"));
             }
             let gain = if v3 {
                 Some(i32::from_le_bytes(raw[48..52].try_into().unwrap())).filter(|&g| g != GAIN_UNKNOWN)
@@ -514,7 +514,7 @@ impl DarkHeader {
                 gain: None,
             })
         } else {
-            bail!("Ungültiges Argus Dark-Dateiformat");
+            bail!("{}", crate::ui::i18n::t("Invalid Argus dark file format", "Ungültiges Argus Dark-Dateiformat"));
         }
     }
 }
@@ -633,6 +633,21 @@ impl SensorDarkCalibrator {
                 .is_some_and(|p| p.width == width && p.height == height)
     }
 
+    /// Heap in Bytes: (aktives Master-Dark inkl. Bad-Pixel-Liste, Scan-Puffer, Bibliotheksliste).
+    pub fn heap_bytes(&self) -> (u64, u64, u64) {
+        use crate::memstat::vec_bytes;
+        let profile = self
+            .profile
+            .as_ref()
+            .map(|p| vec_bytes(&p.master_offset) + vec_bytes(&p.bad_pixels))
+            .unwrap_or(0);
+        let scan = vec_bytes(&self.mean)
+            + vec_bytes(&self.m2)
+            + vec_bytes(&self.clip_frames)
+            + self.clip_frames.iter().map(vec_bytes).sum::<u64>();
+        (profile, scan, vec_bytes(&self.library_entries))
+    }
+
     pub fn refresh_library_list(&mut self, dir: impl AsRef<Path>) {
         self.library_entries = MasterDarkProfile::list_library(dir);
     }
@@ -705,9 +720,11 @@ impl SensorDarkCalibrator {
         self.collected = 0;
         self.width = 0;
         self.height = 0;
-        self.mean.clear();
-        self.m2.clear();
-        self.clip_frames.clear();
+        // Speicher wirklich freigeben (`clear` behielte die Kapazität): die nächste Stufe legt die
+        // Puffer ohnehin neu an, und nach dem Scan sollen keine ~12 MB Akkumulatoren liegen bleiben.
+        self.mean = Vec::new();
+        self.m2 = Vec::new();
+        self.clip_frames = Vec::new();
     }
 
     pub fn abort_scan(&mut self) {

@@ -2,7 +2,7 @@
 
 use crate::hardware::CameraFrame;
 use crate::ui::ArgusApp;
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use crate::ui::star_tracking::{CometPhase, StarVerdict, fit_linear_velocity_2d, measure_local_star};
 use eframe::egui;
 
@@ -83,29 +83,23 @@ impl ArgusApp {
                         "Comet vector locked: RA {:+.2}\"/min, DEC {:+.2}\"/min (R2={:.2})",
                         ct.ra_as_min, ct.dec_as_min, ct.r2
                     ));
-                    self.status_line = if is_de() {
-                        format!(
-                            "☄ Kometen-Vektor verriegelt! RA {:+.2}\"/min, DEC {:+.2}\"/min (R² {:.0}%) — 20 Sterne führen jetzt exakt mit!",
-                            ct.ra_as_min, ct.dec_as_min, ct.r2 * 100.0
-                        )
-                    } else {
-                        format!(
-                            "☄ Comet vector locked! RA {:+.2}\"/min, DEC {:+.2}\"/min (R² {:.0}%) — 20 stars tracking smoothly!",
-                            ct.ra_as_min, ct.dec_as_min, ct.r2 * 100.0
-                        )
-                    };
+                    self.status_line = l10n!(
+                        "☄ Comet vector locked! RA {:+.2}\"/min, DEC {:+.2}\"/min (R² {:.0}%) — 20 stars tracking smoothly!",
+                        "☄ Kometen-Vektor verriegelt! RA {:+.2}\"/min, DEC {:+.2}\"/min (R² {:.0}%) — 20 Sterne führen jetzt exakt mit!",
+                        ct.ra_as_min,
+                        ct.dec_as_min,
+                        ct.r2 * 100.0,
+                    );
                 } else {
-                    self.status_line = if is_de() {
-                        format!(
-                            "☄ Messe Kometen-Vektor gegen Sternen-Gitter: {:.0}/{:.0}s | ({:+.1}, {:+.1}) \"/min (R² {:.0}%)",
-                            t_rel, ct.measure_duration_s, ct.ra_as_min, ct.dec_as_min, ct.r2 * 100.0
-                        )
-                    } else {
-                        format!(
-                            "☄ Measuring comet vector against star mesh: {:.0}/{:.0}s | ({:+.1}, {:+.1}) \"/min (R² {:.0}%)",
-                            t_rel, ct.measure_duration_s, ct.ra_as_min, ct.dec_as_min, ct.r2 * 100.0
-                        )
-                    };
+                    self.status_line = l10n!(
+                        "☄ Measuring comet vector against star mesh: {:.0}/{:.0}s | ({:+.1}, {:+.1}) \"/min (R² {:.0}%)",
+                        "☄ Messe Kometen-Vektor gegen Sternen-Gitter: {:.0}/{:.0}s | ({:+.1}, {:+.1}) \"/min (R² {:.0}%)",
+                        t_rel,
+                        ct.measure_duration_s,
+                        ct.ra_as_min,
+                        ct.dec_as_min,
+                        ct.r2 * 100.0,
+                    );
                 }
             }
         }
@@ -148,18 +142,18 @@ impl ArgusApp {
                     // Argus-Empfehlung berechnen
                     if scan.mean_snr < 4.5 {
                         scan.verdict = StarVerdict::NotRecommended;
-                        scan.reason = if is_de() {
-                            format!("Zu schwach / kein klarer Stern (SNR {:.1} < 4.5) — hohes Rauschrisiko.", scan.mean_snr)
-                        } else {
-                            format!("Too faint / no clear star (SNR {:.1} < 4.5) — high noise risk.", scan.mean_snr)
-                        };
+                        scan.reason = l10n!(
+                            "Too faint / no clear star (SNR {:.1} < 4.5) — high noise risk.",
+                            "Zu schwach / kein klarer Stern (SNR {:.1} < 4.5) — hohes Rauschrisiko.",
+                            scan.mean_snr,
+                        );
                     } else if scan.mean_fwhm_px < 1.15 {
                         scan.verdict = StarVerdict::NotRecommended;
-                        scan.reason = if is_de() {
-                            format!("Hotpixel-Verdacht (FWHM {:.2} px < 1.15 px — zu punktförmig für echten Stern).", scan.mean_fwhm_px)
-                        } else {
-                            format!("Suspected hot pixel (FWHM {:.2} px < 1.15 px — too sharp for a real star).", scan.mean_fwhm_px)
-                        };
+                        scan.reason = l10n!(
+                            "Suspected hot pixel (FWHM {:.2} px < 1.15 px — too sharp for a real star).",
+                            "Hotpixel-Verdacht (FWHM {:.2} px < 1.15 px — zu punktförmig für echten Stern).",
+                            scan.mean_fwhm_px,
+                        );
                     } else if scan.max_sat >= 0.98 {
                         scan.verdict = StarVerdict::NotRecommended;
                         scan.reason = t(
@@ -172,18 +166,22 @@ impl ArgusApp {
                         && scan.max_sat < 0.92
                     {
                         scan.verdict = StarVerdict::Recommended;
-                        scan.reason = if is_de() {
-                            format!("Stabiler Stern (SNR {:.1}, Jitter {:.2} px, FWHM {:.2} px) — ideal für V4.2 + Hive!", scan.mean_snr, scan.jitter_px, scan.mean_fwhm_px)
-                        } else {
-                            format!("Stable star (SNR {:.1}, jitter {:.2} px, FWHM {:.2} px) — ideal for V4.2 + Hive!", scan.mean_snr, scan.jitter_px, scan.mean_fwhm_px)
-                        };
+                        scan.reason = l10n!(
+                            "Stable star (SNR {:.1}, jitter {:.2} px, FWHM {:.2} px) — ideal for V4.2 + Hive!",
+                            "Stabiler Stern (SNR {:.1}, Jitter {:.2} px, FWHM {:.2} px) — ideal für V4.2 + Hive!",
+                            scan.mean_snr,
+                            scan.jitter_px,
+                            scan.mean_fwhm_px,
+                        );
                     } else {
                         scan.verdict = StarVerdict::Marginal;
-                        scan.reason = if is_de() {
-                            format!("Bedingt geeignet (SNR {:.1}, Jitter {:.2} px, Sätt. {:.0}%) — V4.2 schafft das, aber etwas unruhiger.", scan.mean_snr, scan.jitter_px, scan.max_sat * 100.0)
-                        } else {
-                            format!("Marginal candidate (SNR {:.1}, jitter {:.2} px, sat. {:.0}%) — usable by V4.2, slightly noisier.", scan.mean_snr, scan.jitter_px, scan.max_sat * 100.0)
-                        };
+                        scan.reason = l10n!(
+                            "Marginal candidate (SNR {:.1}, jitter {:.2} px, sat. {:.0}%) — usable by V4.2, slightly noisier.",
+                            "Bedingt geeignet (SNR {:.1}, Jitter {:.2} px, Sätt. {:.0}%) — V4.2 schafft das, aber etwas unruhiger.",
+                            scan.mean_snr,
+                            scan.jitter_px,
+                            scan.max_sat * 100.0,
+                        );
                     }
                 }
             }

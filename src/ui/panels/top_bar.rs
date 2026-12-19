@@ -1,7 +1,7 @@
 //! Kopfzeile: animiertes Auge mit Info-Kasten links, Tabs rechts (inkl. Cloud und Einstellungen).
 
 use crate::ui::{ActiveTab, ArgusApp};
-use crate::ui::i18n::{UiLanguage, set_language, t};
+use crate::ui::i18n::{UiLanguage, l10n, set_language, t};
 use crate::ui::star_tracking::CometPhase;
 use crate::ui::windows::TourAnchor;
 use eframe::egui;
@@ -9,25 +9,37 @@ use eframe::egui;
 impl ArgusApp {
     /// Wechselt die UI-Sprache live, passt den Fenstertitel an und speichert die Konfiguration.
     pub(in crate::ui) fn apply_language(&mut self, ctx: &egui::Context, lang: UiLanguage) {
-        self.cfg.language = lang;
-        set_language(lang);
         // Texte, die beim Start noch in der alten Sprache gesetzt wurden und seitdem
         // unverändert sind (z. B. Sprachwahl in der Willkommens-Tour), neu setzen.
-        fn relabel(s: &mut String, en: &str, de: &str) {
-            if s == en || s == de {
-                *s = t(en, de).into();
+        // Dafür jeden Text einmal in der alten und einmal in der neuen Sprache erzeugen.
+        let id = self.cfg.model.active_id.clone();
+        let texts = || {
+            [
+                t("No guiding command sent yet", "Noch kein Guiding-Befehl gesendet").to_string(),
+                t(
+                    "Ready. Connect camera & mount, check the calibration position, then start.",
+                    "Bereit. Kamera & Montierung verbinden, Kalibrier-Position prüfen, dann starten.",
+                )
+                .to_string(),
+                t("Not measured yet", "Noch nicht gemessen").to_string(),
+                l10n!("Model '{id}' ready", "Modell '{id}' bereit", id = id),
+            ]
+        };
+        let before = texts();
+        self.cfg.language = lang;
+        set_language(lang);
+        let after = texts();
+        let fields: [&mut String; 4] = [
+            &mut self.last_pulse_summary,
+            &mut self.wizard.status_msg,
+            &mut self.wizard.report.seeing_label,
+            &mut self.status_line,
+        ];
+        for ((field, old), new) in fields.into_iter().zip(before).zip(after) {
+            if *field == old {
+                *field = new;
             }
         }
-        relabel(&mut self.last_pulse_summary, "No guiding command sent yet", "Noch kein Guiding-Befehl gesendet");
-        relabel(
-            &mut self.wizard.status_msg,
-            "Ready. Connect camera & mount, check the calibration position, then start.",
-            "Bereit. Kamera & Montierung verbinden, Kalibrier-Position prüfen, dann starten.",
-        );
-        relabel(&mut self.wizard.report.seeing_label, "Not measured yet", "Noch nicht gemessen");
-        let id = &self.cfg.model.active_id;
-        let (ready_en, ready_de) = (format!("Model '{id}' ready"), format!("Modell '{id}' bereit"));
-        relabel(&mut self.status_line, &ready_en, &ready_de);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(lang.window_title().to_string()));
         self.save_config();
     }
@@ -133,7 +145,7 @@ impl ArgusApp {
         } else if cloud_busy {
             t("☁ Loading...", "☁ Lädt...")
         } else {
-            "☁ Cloud"
+            t("☁ Cloud", "☁ Cloud")
         };
         let cloud_hover = t(
             "Argus Cloud: Download AI models from CDN & optional training telemetry. Argus only goes online when you click.",
@@ -163,20 +175,20 @@ impl ArgusApp {
                 .on_hover_text(cloud_hover)
         };
         self.welcome.set_anchor(TourAnchor::Cloud, cloud_resp.rect);
+        self.tab_button(ui, ActiveTab::Performance, t("📊 Performance", "📊 Performance"));
 
         ui.separator();
         let r = self.tab_button(ui, ActiveTab::Help, t("❓ Help", "❓ Hilfe"));
         self.welcome.set_anchor(TourAnchor::TabHelp, r.rect);
         let pulse_label = format!("📜 {} ({})", t("Pulse Log", "Pulse-Log"), self.pulse_log.len());
         self.tab_button(ui, ActiveTab::PulseLog, &pulse_label);
-        self.tab_button(ui, ActiveTab::Performance, "Performance");
-        let r = self.tab_button(ui, ActiveTab::Wizard, t("Wizard", "Assistent"));
+        let r = self.tab_button(ui, ActiveTab::Wizard, t("🎯 Wizard", "🎯 Assistent"));
         self.welcome.set_anchor(TourAnchor::TabWizard, r.rect);
-        let r = self.tab_button(ui, ActiveTab::AiEngine, t("AI & Engine", "KI & Engine"));
+        let r = self.tab_button(ui, ActiveTab::AiEngine, t("🧠 AI & Engine", "🧠 KI & Engine"));
         self.welcome.set_anchor(TourAnchor::TabAi, r.rect);
-        let r = self.tab_button(ui, ActiveTab::Hardware, "Hardware");
+        let r = self.tab_button(ui, ActiveTab::Hardware, t("🔌 Hardware", "🔌 Hardware"));
         self.welcome.set_anchor(TourAnchor::TabHardware, r.rect);
-        self.tab_button(ui, ActiveTab::LiveViewport, t("Live Viewport", "Live-Ansicht"));
+        self.tab_button(ui, ActiveTab::LiveViewport, t("📷 Live Viewport", "📷 Live-Ansicht"));
     }
 
     /// Kompakter Info-Kasten neben dem Auge: Statuszeile oben, darunter Montierung,
@@ -186,13 +198,26 @@ impl ArgusApp {
         if width < 80.0 {
             return;
         }
-        egui::Frame::new()
-            .fill(egui::Color32::from_rgb(17, 21, 29))
-            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(47, 59, 82)))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.set_width(width - 18.0);
+        // Feste Fläche statt einer mitwachsenden Frame: Bei schmalem Fenster wird zu langer
+        // Inhalt (Statuszeile, Chips) abgeschnitten, statt sich hinter die Tabs zu schieben.
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width - 2.0, 40.0), egui::Sense::hover());
+        ui.painter().rect(
+            rect,
+            6.0,
+            egui::Color32::from_rgb(17, 21, 29),
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(47, 59, 82)),
+            egui::StrokeKind::Inside,
+        );
+        let inner = rect.shrink2(egui::vec2(8.0, 3.0));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(inner.intersect(ui.clip_rect()));
+        {
+            let ui = &mut child;
+            {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.vertical(|ui| {
                     ui.add(
@@ -209,11 +234,23 @@ impl ArgusApp {
                         self.show_status_chips(ui, ctx);
                     });
                 });
-            });
+            }
+        }
     }
 
     fn show_status_chips(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let small = |s: String, c: egui::Color32| egui::RichText::new(s).size(11.5).color(c);
+        let profile = l10n!("Profile: {name}", "Profil: {name}", name = self.active_profile_name());
+        if ui
+            .add(egui::Button::new(small(profile, egui::Color32::from_rgb(180, 190, 205))).frame(false))
+            .on_hover_text(t(
+                "Active equipment profile. Click to manage or switch profiles.",
+                "Aktives Ausrüstungsprofil. Klicken, um Profile zu verwalten oder zu wechseln.",
+            ))
+            .clicked()
+        {
+            self.active_tab = ActiveTab::Settings;
+        }
         if self.mount_state.connected {
             let col = if self.mount_state.slewing {
                 egui::Color32::from_rgb(235, 203, 139)

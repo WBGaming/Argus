@@ -155,9 +155,9 @@ fn load_sdk_from(path: &Path) -> Result<QhySdk> {
             ($name:literal, $ty:ty) => {{
                 let s: libloading::Symbol<'_, $ty> = lib.get($name).with_context(|| {
                     crate::ui::i18n::l10n!(
-                        "Symbol {:?} missing in {}",
-                        "Symbol {:?} fehlt in {}",
-                        $name,
+                        "Symbol '{}' missing in {}",
+                        "Symbol '{}' fehlt in {}",
+                        String::from_utf8_lossy($name).trim_end_matches('\0'),
                         path.display()
                     )
                 })?;
@@ -235,7 +235,8 @@ fn get_sdk() -> Result<Arc<QhySdk>> {
         }
         Err(crate::ui::i18n::l10n!(
             "qhyccd.dll / libqhyccd.so not found ({last_err})",
-            "qhyccd.dll / libqhyccd.so nicht gefunden ({last_err})"
+            "qhyccd.dll / libqhyccd.so nicht gefunden ({last_err})",
+            last_err = last_err,
         ))
     });
     match cached {
@@ -244,7 +245,30 @@ fn get_sdk() -> Result<Arc<QhySdk>> {
     }
 }
 
+/// USB-Hersteller-IDs von QHYCCD (aktuelle Kameras 0x1618, sehr alte QHY5 0x16C0).
+const QHY_USB_VIDS: [u16; 2] = [0x1618, 0x16C0];
+
+/// Schon das Laden der qhyccd.dll reserviert rund 120 MB (gemessen mit der DLL aus N.I.N.A.),
+/// die bis zum Programmende bleiben. Das SDK wird daher nur geladen, wenn ein QHY-Gerät am USB
+/// hängt oder die USB-Liste nicht lesbar ist.
+fn qhy_device_present() -> bool {
+    use nusb::MaybeFuture;
+    if GLOBAL_QHY_SDK.get().is_some() {
+        return true;
+    }
+    match nusb::list_devices().wait() {
+        Ok(mut list) => list.any(|d| QHY_USB_VIDS.contains(&d.vendor_id())),
+        Err(_) => true,
+    }
+}
+
 pub fn sdk_status_label() -> String {
+    if !qhy_device_present() {
+        return crate::ui::i18n::l10n!(
+            "QHYCCD SDK not loaded (no QHY device on USB)",
+            "QHYCCD SDK nicht geladen (kein QHY-Gerät am USB)"
+        );
+    }
     match get_sdk() {
         Ok(sdk) => format!("QHYCCD SDK ({})", sdk.loaded_from),
         Err(_) => "qhyccd.dll / libqhyccd.so not found".into(),
@@ -253,6 +277,9 @@ pub fn sdk_status_label() -> String {
 
 /// Durchsucht alle nativ über USB angeschlossenen QHYCCD-Kameras.
 pub fn enumerate_qhy_cameras() -> Result<Vec<DiscoveredNativeCamera>> {
+    if !qhy_device_present() {
+        return Ok(Vec::new());
+    }
     let sdk = get_sdk()?;
     let _g = sdk.io_lock.lock().ok();
     let count = unsafe { (sdk.scan)() };
@@ -346,7 +373,11 @@ impl QhyCcdCamera {
         if rc != QHYCCD_SUCCESS {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "SetQHYCCDResolution({eff_w}x{eff_h}, bin={eff_bin}) failed (rc={rc})",
-                "SetQHYCCDResolution({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen (rc={rc})"
+                "SetQHYCCDResolution({eff_w}x{eff_h}, bin={eff_bin}) fehlgeschlagen (rc={rc})",
+                eff_w = eff_w,
+                eff_h = eff_h,
+                eff_bin = eff_bin,
+                rc = rc,
             )));
         }
         Ok((eff_w, eff_h, eff_bin))
@@ -371,7 +402,9 @@ impl CameraBackend for QhyCcdCamera {
             if rc != QHYCCD_SUCCESS {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "GetQHYCCDId({idx}) failed (rc={rc})",
-                    "GetQHYCCDId({idx}) fehlgeschlagen (rc={rc})"
+                    "GetQHYCCDId({idx}) fehlgeschlagen (rc={rc})",
+                    idx = idx,
+                    rc = rc,
                 )));
             }
             let id_str = unsafe {
@@ -385,7 +418,8 @@ impl CameraBackend for QhyCcdCamera {
             if handle.is_null() {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "OpenQHYCCD('{id_str}') failed",
-                    "OpenQHYCCD('{id_str}') fehlgeschlagen"
+                    "OpenQHYCCD('{id_str}') fehlgeschlagen",
+                    id_str = id_str,
                 )));
             }
             // Single-Frame-Modus (0)
@@ -395,7 +429,9 @@ impl CameraBackend for QhyCcdCamera {
                 let _ = unsafe { (sdk.close)(handle) };
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "InitQHYCCD('{id_str}') failed (rc={rc_init})",
-                    "InitQHYCCD('{id_str}') fehlgeschlagen (rc={rc_init})"
+                    "InitQHYCCD('{id_str}') fehlgeschlagen (rc={rc_init})",
+                    id_str = id_str,
+                    rc_init = rc_init,
                 )));
             }
             (handle, id_str)
@@ -597,7 +633,10 @@ impl CameraBackend for QhyCcdCamera {
         if rc != QHYCCD_SUCCESS {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "ControlQHYCCDGuide(dir={qhy_dir}, {dur}ms) failed (rc={rc})",
-                "ControlQHYCCDGuide(dir={qhy_dir}, {dur}ms) fehlgeschlagen (rc={rc})"
+                "ControlQHYCCDGuide(dir={qhy_dir}, {dur}ms) fehlgeschlagen (rc={rc})",
+                qhy_dir = qhy_dir,
+                dur = dur,
+                rc = rc,
             )));
         }
         Ok(())
@@ -646,7 +685,9 @@ impl CameraBackend for QhyCcdCamera {
         if rc != QHYCCD_SUCCESS {
             return Err(anyhow!(crate::ui::i18n::l10n!(
                 "SetQHYCCDParam(GAIN={clamped}) failed (rc={rc})",
-                "SetQHYCCDParam(GAIN={clamped}) fehlgeschlagen (rc={rc})"
+                "SetQHYCCDParam(GAIN={clamped}) fehlgeschlagen (rc={rc})",
+                clamped = clamped,
+                rc = rc,
             )));
         }
         if let Some(info) = self.info.as_mut() {
@@ -705,14 +746,16 @@ impl CameraBackend for QhyCcdCamera {
             if rc_exp != QHYCCD_SUCCESS {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "SetQHYCCDParam(EXPOSURE) failed (rc={rc_exp})",
-                    "SetQHYCCDParam(EXPOSURE) fehlgeschlagen (rc={rc_exp})"
+                    "SetQHYCCDParam(EXPOSURE) fehlgeschlagen (rc={rc_exp})",
+                    rc_exp = rc_exp,
                 )));
             }
             let rc_start = unsafe { (sdk.exp_single)(h) };
             if rc_start != QHYCCD_SUCCESS {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "ExpQHYCCDSingleFrame failed (rc={rc_start})",
-                    "ExpQHYCCDSingleFrame fehlgeschlagen (rc={rc_start})"
+                    "ExpQHYCCDSingleFrame fehlgeschlagen (rc={rc_start})",
+                    rc_start = rc_start,
                 )));
             }
         }
@@ -740,7 +783,8 @@ impl CameraBackend for QhyCcdCamera {
             if rc != QHYCCD_SUCCESS {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "GetQHYCCDSingleFrame failed (rc={rc})",
-                    "GetQHYCCDSingleFrame fehlgeschlagen (rc={rc})"
+                    "GetQHYCCDSingleFrame fehlgeschlagen (rc={rc})",
+                    rc = rc,
                 )));
             }
         }

@@ -90,13 +90,17 @@ mod win_impl {
                 let clsid = CLSIDFromProgID(PCWSTR(wide.as_ptr())).map_err(|e| {
                     anyhow!(crate::ui::i18n::l10n!(
                         "ASCOM driver '{trimmed}' is not registered (CLSIDFromProgID): {e}",
-                        "ASCOM-Treiber '{trimmed}' nicht registriert (CLSIDFromProgID): {e}"
+                        "ASCOM-Treiber '{trimmed}' nicht registriert (CLSIDFromProgID): {e}",
+                        trimmed = trimmed,
+                        e = e,
                     ))
                 })?;
                 let disp: IDispatch = CoCreateInstance(&clsid, None, CLSCTX_ALL).map_err(|e| {
                     anyhow!(crate::ui::i18n::l10n!(
                         "ASCOM driver '{trimmed}' could not be started: {e}",
-                        "ASCOM-Treiber '{trimmed}' konnte nicht gestartet werden: {e}"
+                        "ASCOM-Treiber '{trimmed}' konnte nicht gestartet werden: {e}",
+                        trimmed = trimmed,
+                        e = e,
                     ))
                 })?;
                 Ok(Self {
@@ -117,7 +121,9 @@ mod win_impl {
                         anyhow!(crate::ui::i18n::l10n!(
                             "ASCOM '{}' does not know property/method '{name}': {e}",
                             "ASCOM '{}' kennt Eigenschaft/Methode '{name}' nicht: {e}",
-                            self.prog_id
+                            self.prog_id,
+                            name = name,
+                            e = e,
                         ))
                     })?;
             }
@@ -169,7 +175,10 @@ mod win_impl {
                     return Err(anyhow!(crate::ui::i18n::l10n!(
                         "ASCOM '{}.{name}' failed: {detail} ({e})",
                         "ASCOM '{}.{name}' fehlgeschlagen: {detail} ({e})",
-                        self.prog_id
+                        self.prog_id,
+                        name = name,
+                        detail = detail,
+                        e = e,
                     )));
                 }
             }
@@ -242,7 +251,8 @@ mod win_impl {
                 x if x == VT_I4.0 => Ok(inner.Anonymous.lVal != 0),
                 other => Err(anyhow!(crate::ui::i18n::l10n!(
                     "Cannot read VARIANT (vt={other}) as bool",
-                    "Kann VARIANT (vt={other}) nicht als bool lesen"
+                    "Kann VARIANT (vt={other}) nicht als bool lesen",
+                    other = other,
                 ))),
             }
         }
@@ -270,7 +280,8 @@ mod win_impl {
                 x if x == VT_R8.0 => Ok(inner.Anonymous.dblVal.round() as i32),
                 other => Err(anyhow!(crate::ui::i18n::l10n!(
                     "Cannot read VARIANT (vt={other}) as i32",
-                    "Kann VARIANT (vt={other}) nicht als i32 lesen"
+                    "Kann VARIANT (vt={other}) nicht als i32 lesen",
+                    other = other,
                 ))),
             }
         }
@@ -298,7 +309,8 @@ mod win_impl {
                 x if x == VT_UI1.0 => Ok(inner.Anonymous.bVal as f64),
                 other => Err(anyhow!(crate::ui::i18n::l10n!(
                     "Cannot read VARIANT (vt={other}) as f64",
-                    "Kann VARIANT (vt={other}) nicht als f64 lesen"
+                    "Kann VARIANT (vt={other}) nicht als f64 lesen",
+                    other = other,
                 ))),
             }
         }
@@ -325,7 +337,8 @@ mod win_impl {
                 SafeArrayAccessData(psa, &mut data).map_err(|e| {
                     anyhow!(crate::ui::i18n::l10n!(
                         "SafeArrayAccessData failed: {e}",
-                        "SafeArrayAccessData fehlgeschlagen: {e}"
+                        "SafeArrayAccessData fehlgeschlagen: {e}",
+                        e = e,
                     ))
                 })?;
             }
@@ -368,7 +381,8 @@ mod win_impl {
             if dims != 2 && dims != 3 {
                 return Err(anyhow!(crate::ui::i18n::l10n!(
                     "ASCOM ImageArray has unexpected dimensions: {dims} (expected 2 or 3)",
-                    "ASCOM ImageArray hat unerwartete Dimensionen: {dims} (erwartet 2 oder 3)"
+                    "ASCOM ImageArray hat unerwartete Dimensionen: {dims} (erwartet 2 oder 3)",
+                    dims = dims,
                 )));
             }
 
@@ -915,11 +929,14 @@ mod win_impl {
                 .map(|d| d.abs() * 3600.0)
                 .filter(|v| *v > 0.1 && *v < 60.0);
 
+            let site_lat = obj.get_f64("SiteLatitude").ok().filter(|v| v.abs() <= 90.0);
+
             self.obj = Some(obj);
             let mut st = MountState {
                 connected: true,
                 name,
                 driver_label: format!("ASCOM COM ({})", self.prog_id),
+                site_latitude_deg: site_lat,
                 can_pulse_guide: can_pg,
                 guide_rate_ra_as_s: gr_ra,
                 guide_rate_dec_as_s: gr_dec,

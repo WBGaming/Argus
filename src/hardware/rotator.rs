@@ -136,7 +136,8 @@ impl AlpacaRotator {
         resp.value.ok_or_else(|| {
             anyhow!(crate::ui::i18n::l10n!(
                 "Alpaca rotator: missing value for {endpoint}",
-                "Alpaca Rotator: fehlender Wert für {endpoint}"
+                "Alpaca Rotator: fehlender Wert für {endpoint}",
+                endpoint = endpoint,
             ))
         })
     }

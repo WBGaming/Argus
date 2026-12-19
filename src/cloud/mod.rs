@@ -3,7 +3,7 @@
 //! 2. `model_hub`: Asynchroner Download & SHA-256-Verifizierung gegen `https://models.argusguiding.com/manifest.json`.
 //! 3. `training_upload`: Anonymisierter Opt-In-Sammler (`32×32` Stern-Patches + Telemetrie) mit ZIP-Upload an `https://upload.argusguiding.com/submit`.
 
-use crate::ui::i18n::{is_de, t};
+use crate::ui::i18n::{l10n, t};
 use anyhow::{anyhow, Context, Result};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
@@ -59,7 +59,7 @@ pub fn parse_hex_key_32(hex: &str) -> Result<[u8; 32]> {
     let mut out = [0u8; 32];
     for i in 0..32 {
         out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
-            .with_context(|| format!("Ungültiges Hex-Byte bei Offset {}", i * 2))?;
+            .with_context(|| format!("Invalid hex byte at offset {}", i * 2))?;
     }
     Ok(out)
 }
@@ -82,7 +82,7 @@ pub fn encrypt_model_bytes(plain_onnx: &[u8], key: &[u8; 32]) -> Result<Vec<u8>>
 
     let ciphertext = cipher
         .encrypt(nonce, plain_onnx)
-        .map_err(|_| anyhow!("ChaCha20-Poly1305 Verschlüsselung fehlgeschlagen"))?;
+        .map_err(|_| anyhow!("ChaCha20-Poly1305 encryption failed"))?;
 
     let mut out = Vec::with_capacity(4 + 1 + 12 + ciphertext.len());
     out.extend_from_slice(ARGUSM_MAGIC);
@@ -97,13 +97,24 @@ pub fn decrypt_model_bytes_if_needed(raw: &[u8], key: &[u8; 32]) -> Result<Vec<u
     if raw.len() >= 17 && &raw[0..4] == ARGUSM_MAGIC {
         let ver = raw[4];
         if ver != ARGUSM_VERSION {
-            anyhow::bail!("Nicht unterstützte .argusm-Container-Version: {ver}");
+            anyhow::bail!(
+                "{}",
+                crate::ui::i18n::l10n!(
+                    "Unsupported .argusm container version: {ver}",
+                    "Nicht unterstützte .argusm-Container-Version: {ver}",
+                    ver = ver
+                )
+            );
         }
         let nonce = Nonce::from_slice(&raw[5..17]);
         let cipher = ChaCha20Poly1305::new(key.into());
         let plain = cipher.decrypt(nonce, &raw[17..]).map_err(|_| {
             anyhow!(
-                "Entschlüsselung fehlgeschlagen (falscher Build-Schlüssel oder beschädigte .argusm-Datei)"
+                "{}",
+                crate::ui::i18n::t(
+                    "Decryption failed (wrong build key or damaged .argusm file)",
+                    "Entschlüsselung fehlgeschlagen (falscher Build-Schlüssel oder beschädigte .argusm-Datei)"
+                )
             )
         })?;
         return Ok(plain);
@@ -134,15 +145,19 @@ pub fn resolve_model_file(preferred: &Path) -> Option<PathBuf> {
 pub fn load_model_bytes(preferred_path: &Path) -> Result<(PathBuf, Vec<u8>)> {
     let actual = resolve_model_file(preferred_path).ok_or_else(|| {
         anyhow!(
-            "Modell-Datei nicht gefunden: {} (auch nicht als .argusm)",
-            preferred_path.display()
+            "{}",
+            crate::ui::i18n::l10n!(
+                "Model file not found: {} (not as .argusm either)",
+                "Modell-Datei nicht gefunden: {} (auch nicht als .argusm)",
+                preferred_path.display()
+            )
         )
     })?;
     let raw = fs::read(&actual)
-        .with_context(|| format!("Konnte Modell-Datei nicht lesen: {}", actual.display()))?;
+        .with_context(|| crate::ui::i18n::l10n!("Could not read model file: {}", "Konnte Modell-Datei nicht lesen: {}", actual.display()))?;
     let key = compile_time_model_key();
     let plain = decrypt_model_bytes_if_needed(&raw, &key)
-        .with_context(|| format!("Fehler beim Entschlüsseln von {}", actual.display()))?;
+        .with_context(|| crate::ui::i18n::l10n!("Error decrypting {}", "Fehler beim Entschlüsseln von {}", actual.display()))?;
     Ok((actual, plain))
 }
 
@@ -288,19 +303,19 @@ pub fn spawn_fetch_manifest(base_url: String, state: Arc<Mutex<CloudHubState>>) 
             Ok(m) => {
                 let n = m.models.len();
                 st.manifest = Some(m);
-                st.status_message = if is_de() {
-                    format!("{n} Modelle im Argus-CDN verfügbar.")
-                } else {
-                    format!("{n} models available on Argus CDN.")
-                };
+                st.status_message = l10n!(
+                    "{n} models available on Argus CDN.",
+                    "{n} Modelle im Argus-CDN verfügbar.",
+                    n = n,
+                );
                 st.last_error = None;
             }
             Err(e) => {
-                st.last_error = Some(if is_de() {
-                    format!("CDN nicht erreichbar: {e}")
-                } else {
-                    format!("CDN unreachable: {e}")
-                });
+                st.last_error = Some(l10n!(
+                    "CDN unreachable: {e}",
+                    "CDN nicht erreichbar: {e}",
+                    e = e,
+                ));
                 st.status_message = t(
                     "Offline mode (local models only).",
                     "Offline-Modus (nur lokale Modelle).",
@@ -329,11 +344,11 @@ pub fn spawn_download_models(
         st.is_downloading = true;
         st.progress = 0.0;
         st.last_error = None;
-        st.active_download_label = if is_de() {
-            format!("Starte Download ({} Modelle)...", entries.len())
-        } else {
-            format!("Starting download ({} models)...", entries.len())
-        };
+        st.active_download_label = l10n!(
+            "Starting download ({} models)...",
+            "Starte Download ({} Modelle)...",
+            entries.len(),
+        );
     }
 
     std::thread::spawn(move || {
@@ -342,7 +357,7 @@ pub fn spawn_download_models(
                 let abs = std::env::current_dir()
                     .map(|c| c.join(&models_dir))
                     .unwrap_or_else(|_| models_dir.clone());
-                format!("Kann Modell-Ordner nicht erstellen ({})", abs.display())
+                crate::ui::i18n::l10n!("Cannot create model folder ({})", "Kann Modell-Ordner nicht erstellen ({})", abs.display())
             })?;
             let client = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(120))
@@ -355,23 +370,14 @@ pub fn spawn_download_models(
             for (idx, entry) in entries.iter().enumerate() {
                 {
                     let mut st = state.lock().unwrap();
-                    st.active_download_label = if is_de() {
-                        format!(
-                            "[{}/{}] Lade {} ({:.2} MB)...",
-                            idx + 1,
-                            entries.len(),
-                            entry.name,
-                            entry.size as f64 / (1024.0 * 1024.0)
-                        )
-                    } else {
-                        format!(
-                            "[{}/{}] Downloading {} ({:.2} MB)...",
-                            idx + 1,
-                            entries.len(),
-                            entry.name,
-                            entry.size as f64 / (1024.0 * 1024.0)
-                        )
-                    };
+                    st.active_download_label = l10n!(
+                        "[{}/{}] Downloading {} ({:.2} MB)...",
+                        "[{}/{}] Lade {} ({:.2} MB)...",
+                        idx + 1,
+                        entries.len(),
+                        entry.name,
+                        entry.size as f64 / (1024.0 * 1024.0),
+                    );
                 }
 
                 // 1) Haupt-Modell laden (streaming für exakten Fortschritt)
@@ -405,10 +411,14 @@ pub fn spawn_download_models(
                     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
                 if !actual_hash.eq_ignore_ascii_case(&entry.sha256) {
                     anyhow::bail!(
-                        "SHA-256 Prüfsumme ungültig für {} (erwartet {}, erhalten {})",
-                        entry.file,
-                        &entry.sha256[..12.min(entry.sha256.len())],
-                        &actual_hash[..12]
+                        "{}",
+                        crate::ui::i18n::l10n!(
+                            "SHA-256 checksum mismatch for {} (expected {}, got {})",
+                            "SHA-256 Prüfsumme ungültig für {} (erwartet {}, erhalten {})",
+                            entry.file,
+                            &entry.sha256[..12.min(entry.sha256.len())],
+                            &actual_hash[..12]
+                        )
                     );
                 }
 
@@ -431,7 +441,10 @@ pub fn spawn_download_models(
                         if let Some(ref expected_meta_sha) = entry.meta_sha256 {
                             let mhash = sha256_bytes_hex(&mbytes);
                             if !mhash.eq_ignore_ascii_case(expected_meta_sha) {
-                                anyhow::bail!("Meta-SHA-256 ungültig für {}", entry.id);
+                                anyhow::bail!(
+                                    "{}",
+                                    crate::ui::i18n::l10n!("Meta SHA-256 mismatch for {}", "Meta-SHA-256 ungültig für {}", entry.id)
+                                );
                             }
                         }
                         let meta_path = final_path.with_extension("json");
@@ -449,21 +462,21 @@ pub fn spawn_download_models(
             Ok(n) => {
                 st.progress = 1.0;
                 st.active_download_label.clear();
-                st.status_message = if is_de() {
-                    format!("✓ {n} Modell(e) verifiziert & installiert!")
-                } else {
-                    format!("✓ {n} model(s) verified & installed!")
-                };
+                st.status_message = l10n!(
+                    "✓ {n} model(s) verified & installed!",
+                    "✓ {n} Modell(e) verifiziert & installiert!",
+                    n = n,
+                );
                 st.last_error = None;
                 st.needs_model_reload = true;
             }
             Err(e) => {
                 st.active_download_label.clear();
-                st.last_error = Some(if is_de() {
-                    format!("Download-Fehler: {e}")
-                } else {
-                    format!("Download error: {e}")
-                });
+                st.last_error = Some(l10n!(
+                    "Download error: {e}",
+                    "Download-Fehler: {e}",
+                    e = e,
+                ));
                 st.status_message = t("Download cancelled.", "Download abgebrochen.").into();
             }
         }
@@ -474,7 +487,8 @@ pub fn spawn_download_models(
 /// kurze Defender-Scan-Locks auf `.tmp` und gegen bestehende Zieldateien (`os error 5`).
 fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<()> {
     fs::write(tmp_path, data).with_context(|| {
-        format!(
+        crate::ui::i18n::l10n!(
+            "Cannot write temporary file ({})",
             "Kann temporäre Datei nicht schreiben ({})",
             tmp_path.display()
         )
@@ -498,10 +512,11 @@ fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<
     // Fallback: direkt schreiben und .tmp aufräumen
     let _ = fs::remove_file(tmp_path);
     fs::write(final_path, data).with_context(|| {
-        format!(
-            "Kann Datei nicht speichern ({}) [rename-Fehler: {:?}]",
+        crate::ui::i18n::l10n!(
+            "Cannot save file ({}) [rename error: {}]",
+            "Kann Datei nicht speichern ({}) [rename-Fehler: {}]",
             final_path.display(),
-            last_err
+            format!("{last_err:?}")
         )
     })?;
     Ok(())
@@ -550,6 +565,19 @@ impl Default for TrainingCollector {
 }
 
 impl TrainingCollector {
+    /// Heap der gesammelten Stern-Ausschnitte in Bytes.
+    pub fn heap_bytes(&self) -> u64 {
+        crate::memstat::deque_bytes(&self.samples)
+            + self
+                .samples
+                .iter()
+                .map(|s| {
+                    crate::memstat::vec_bytes(&s.patch_u16)
+                        + (s.meta.telescope_type.capacity() + s.meta.filter_type.capacity()) as u64
+                })
+                .sum::<u64>()
+    }
+
     pub fn new(max_samples: usize, min_interval_s: u64) -> Self {
         Self {
             samples: VecDeque::with_capacity(max_samples.min(512)),
@@ -649,7 +677,7 @@ impl TrainingCollector {
 /// Erzeugt ein anonymisiertes ZIP-Archiv (im RAM) mit `session_meta.json`, `samples.jsonl` und `patches_u16_le.bin`.
 pub fn build_training_zip(samples: &[TrainingSample], app_version: &str) -> Result<Vec<u8>> {
     if samples.is_empty() {
-        anyhow::bail!("Keine Trainings-Samples zum Verpacken vorhanden");
+        anyhow::bail!("{}", crate::ui::i18n::t("No training samples to package", "Keine Trainings-Samples zum Verpacken vorhanden"));
     }
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -706,11 +734,11 @@ pub fn spawn_upload_training_samples(
         }
         st.is_uploading_training = true;
         st.last_error = None;
-        st.status_message = if is_de() {
-            format!("Packe & sende {} anonymisierte Stern-Samples...", samples.len())
-        } else {
-            format!("Packing & uploading {} anonymized star samples...", samples.len())
-        };
+        st.status_message = l10n!(
+            "Packing & uploading {} anonymized star samples...",
+            "Packe & sende {} anonymisierte Stern-Samples...",
+            samples.len(),
+        );
     }
 
     std::thread::spawn(move || {
@@ -747,19 +775,19 @@ pub fn spawn_upload_training_samples(
         match res {
             Ok(id) => {
                 st.last_upload_id = Some(id.clone());
-                st.status_message = if is_de() {
-                    format!("✓ Danke! Trainings-ZIP gesendet (ID: {id})")
-                } else {
-                    format!("✓ Thank you! Training ZIP uploaded (ID: {id})")
-                };
+                st.status_message = l10n!(
+                    "✓ Thank you! Training ZIP uploaded (ID: {id})",
+                    "✓ Danke! Trainings-ZIP gesendet (ID: {id})",
+                    id = id,
+                );
                 st.last_error = None;
             }
             Err(e) => {
-                st.last_error = Some(if is_de() {
-                    format!("Upload-Fehler: {e}")
-                } else {
-                    format!("Upload error: {e}")
-                });
+                st.last_error = Some(l10n!(
+                    "Upload error: {e}",
+                    "Upload-Fehler: {e}",
+                    e = e,
+                ));
                 st.status_message = t("Training upload failed.", "Trainings-Upload fehlgeschlagen.").into();
             }
         }
