@@ -65,6 +65,44 @@ pub fn cal_slot(substep: usize) -> Option<(CalDir, usize)> {
     None
 }
 
+/// Abschnitt der Achsen-Kalibrierung, zu dem ein Messpunkt gehört (Spur in der Mini-Ansicht).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalSegment {
+    East,
+    West,
+    /// DEC-Getriebespiel freiräumen (Nord-Pulse, zählen nicht zur Messung)
+    Clear,
+    North,
+    South,
+}
+
+impl CalSegment {
+    /// Abschnitt eines Bildes im Teilschritt `substep` (vor dem Weiterzählen).
+    pub fn of_substep(substep: usize, clearing: bool) -> Self {
+        if clearing {
+            return CalSegment::Clear;
+        }
+        match cal_slot(substep).map(|(d, _)| d) {
+            Some(CalDir::East) => CalSegment::East,
+            Some(CalDir::West) => CalSegment::West,
+            Some(CalDir::North) => CalSegment::North,
+            Some(CalDir::South) | None => CalSegment::South,
+        }
+    }
+
+    pub fn is_ra(self) -> bool {
+        matches!(self, CalSegment::East | CalSegment::West)
+    }
+}
+
+/// Gemessene Position (relativ zum Start) mit Abschnitt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalTrailPoint {
+    pub x: f64,
+    pub y: f64,
+    pub seg: CalSegment,
+}
+
 /// Längste Pulszeit, die das Freiräumen des DEC-Spiels insgesamt nach Nord schicken darf.
 pub const MAX_CLEAR_MS: u32 = 8000;
 
@@ -262,6 +300,9 @@ pub struct QuickCal {
     clear_done: bool,
     clear_ok: bool,
     clear_ms: u32,
+    /// Messpunkte (Bogensekunden auf dem Sensor, relativ zum Start)
+    trail: Vec<CalTrailPoint>,
+    trail_origin: (f64, f64),
 }
 
 impl QuickCal {
@@ -279,7 +320,22 @@ impl QuickCal {
             clear_done: false,
             clear_ok: true,
             clear_ms: 0,
+            trail: Vec::new(),
+            trail_origin: (0.0, 0.0),
         }
+    }
+
+    /// Messpunkte bisher (Bogensekunden auf dem Sensor, relativ zum Startpunkt).
+    pub fn trail(&self) -> &[CalTrailPoint] {
+        &self.trail
+    }
+
+    fn push_trail(&mut self, dx: f64, dy: f64, seg: CalSegment) {
+        if self.trail.is_empty() {
+            self.trail_origin = (dx, dy);
+        }
+        let (x0, y0) = self.trail_origin;
+        self.trail.push(CalTrailPoint { x: dx - x0, y: dy - y0, seg });
     }
 
     /// Läuft gerade das Freiräumen des DEC-Spiels? Liefert (gesendete Pulse, Höchstzahl).
@@ -317,6 +373,8 @@ impl QuickCal {
             return self.missed_frame();
         }
         self.missed = 0;
+        let seg = CalSegment::of_substep(self.substep.max(1), self.clear.is_some());
+        self.push_trail(dx, dy, seg);
         let Some(prev) = self.prev.replace((dx, dy)) else {
             // Startpunkt merken, erster Ost-Puls
             self.substep = 1;

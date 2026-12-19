@@ -1014,20 +1014,6 @@ mod win_impl {
             Ok(())
         }
 
-        fn slew_to_calibration_spot(&mut self, state: &MountState) -> Result<String> {
-            let lst = self
-                .obj
-                .as_ref()
-                .and_then(|o| o.get_f64("SiderealTime").ok())
-                .unwrap_or(state.sidereal_time_h);
-            let target_ra = (lst + 0.25).rem_euclid(24.0);
-            self.slew_to(target_ra, 0.0)?;
-            Ok(crate::ui::i18n::l10n!(
-                "ASCOM COM: slewing to calibration position (RA {target_ra:.2}h, Dec 0.0°)...",
-                "ASCOM COM: Fahre zur Kalibrier-Position (RA {target_ra:.2}h, Dec 0.0°)..."
-            ))
-        }
-
         fn trigger_meridian_flip(&mut self, state: &MountState) -> Result<()> {
             let obj = self.obj.as_ref().ok_or_else(|| {
                 anyhow!(crate::ui::i18n::l10n!(
@@ -1182,9 +1168,6 @@ mod non_win_impl {
             Err(anyhow!("ASCOM COM nur unter Windows"))
         }
         fn slew_to(&mut self, _: f64, _: f64) -> Result<()> {
-            Err(anyhow!("ASCOM COM nur unter Windows"))
-        }
-        fn slew_to_calibration_spot(&mut self, _: &MountState) -> Result<String> {
             Err(anyhow!("ASCOM COM nur unter Windows"))
         }
         fn trigger_meridian_flip(&mut self, _: &MountState) -> Result<()> {

@@ -3,6 +3,7 @@
 use crate::hardware::{CameraConnectTarget, CameraProtocol, DiscoveryCmd};
 use crate::hardware::alpaca::CameraCmd;
 use crate::ui::ArgusApp;
+use crate::ui::helpers::choice_combo;
 use crate::ui::i18n::{is_de, t};
 use eframe::egui;
 
@@ -13,20 +14,24 @@ impl ArgusApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Protocol:", "Protokoll:"));
             ui.add_enabled_ui(self.cam_info.is_none(), |ui| {
-                for proto in [
-                    CameraProtocol::ZwoNative,
-                    CameraProtocol::QhyNative,
-                    CameraProtocol::PlayerOneNative,
-                    CameraProtocol::ToupTekNative,
-                    CameraProtocol::SvbonyNative,
-                    CameraProtocol::StarlightNative,
-                    CameraProtocol::MoravianNative,
-                    CameraProtocol::Alpaca,
-                    CameraProtocol::AscomCom,
-                    CameraProtocol::Indi,
-                ] {
-                    ui.selectable_value(&mut self.camera_protocol, proto, proto.label());
-                }
+                choice_combo(
+                    ui,
+                    "hw_camera_protocol",
+                    &mut self.camera_protocol,
+                    &[
+                        CameraProtocol::ZwoNative,
+                        CameraProtocol::QhyNative,
+                        CameraProtocol::PlayerOneNative,
+                        CameraProtocol::ToupTekNative,
+                        CameraProtocol::SvbonyNative,
+                        CameraProtocol::StarlightNative,
+                        CameraProtocol::MoravianNative,
+                        CameraProtocol::Alpaca,
+                        CameraProtocol::AscomCom,
+                        CameraProtocol::Indi,
+                    ],
+                    |p| p.label().to_string(),
+                );
             });
         });
         ui.add_space(4.0);

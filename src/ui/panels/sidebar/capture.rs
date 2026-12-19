@@ -82,8 +82,15 @@ impl ArgusApp {
         if self.mount_state.connected {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.small_button(t("🎯 Equator", "🎯 Äquator")).clicked() {
-                    let _ = self.mount_worker.tx.send(MountCmd::SlewToCalibrationSpot);
+                if ui
+                    .small_button(t("🎯 Cal. position", "🎯 Kalibrier-Position"))
+                    .on_hover_text(t(
+                        "Slew to the calibration position set in the Calibration tab",
+                        "Zur Kalibrier-Position aus dem Kalibrier-Tab schwenken",
+                    ))
+                    .clicked()
+                {
+                    self.slew_to_calibration_position();
                 }
                 if ui.small_button("🔄 Flip").clicked() {
                     let _ = self.mount_worker.tx.send(MountCmd::TriggerMeridianFlip);

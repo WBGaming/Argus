@@ -401,7 +401,6 @@ pub trait MountBackend {
         dec_ms: u32,
     ) -> Result<()>;
     fn slew_to(&mut self, ra_hours: f64, dec_deg: f64) -> Result<()>;
-    fn slew_to_calibration_spot(&mut self, state: &telescope::MountState) -> Result<String>;
     fn trigger_meridian_flip(&mut self, state: &telescope::MountState) -> Result<()>;
     fn set_tracking(&mut self, on: bool) -> Result<()>;
     fn abort_slew(&mut self) -> Result<()>;

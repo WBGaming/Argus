@@ -5,6 +5,7 @@ pub mod guidelog;
 pub mod calib_health;
 pub mod focal_check;
 pub mod quick_cal;
+pub mod cal_position;
 pub mod dec_gate;
 pub mod backlash;
 pub mod calib_check;

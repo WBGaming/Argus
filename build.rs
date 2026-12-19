@@ -5,7 +5,12 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/argus.ico");
     println!("cargo:rerun-if-changed=assets/argus.rc");
 
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "macos" {
+        link_clang_runtime_macos();
+        return;
+    }
+    if target_os != "windows" {
         return;
     }
 
@@ -38,6 +43,36 @@ fn main() {
         _ => {
             println!("cargo:warning=rc.exe konnte argus.rc nicht kompilieren");
         }
+    }
+}
+
+/// Die vorkompilierte ONNX Runtime (CoreML-Teil, Objective-C `@available`) ruft
+/// `___isPlatformVersionAtLeast` aus der Clang-Laufzeit `libclang_rt.osx.a` auf. rustc linkt mit
+/// `-nodefaultlibs`, daher fehlt diese Bibliothek sonst ("Undefined symbols for architecture arm64").
+fn link_clang_runtime_macos() {
+    let resource_dir = Command::new("xcrun")
+        .args(["clang", "-print-resource-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .or_else(|| {
+            Command::new("clang")
+                .arg("-print-resource-dir")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        })
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+
+    let Some(dir) = resource_dir else {
+        println!("cargo:warning=clang nicht gefunden, libclang_rt.osx.a wird nicht gelinkt");
+        return;
+    };
+    let lib = dir.join("lib").join("darwin").join("libclang_rt.osx.a");
+    if lib.exists() {
+        println!("cargo:rustc-link-arg={}", lib.display());
+    } else {
+        println!("cargo:warning={} nicht gefunden", lib.display());
     }
 }
 

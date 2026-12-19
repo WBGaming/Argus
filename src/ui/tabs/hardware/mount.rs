@@ -3,6 +3,7 @@
 use crate::hardware::{DiscoveryCmd, MountConnectTarget, MountProtocol};
 use crate::hardware::telescope::MountCmd;
 use crate::ui::{ActiveTab, ArgusApp};
+use crate::ui::helpers::choice_combo;
 use crate::ui::i18n::t;
 use eframe::egui;
 
@@ -16,14 +17,18 @@ impl ArgusApp {
         ui.horizontal(|ui| {
             ui.label(t("Protocol:", "Protokoll:"));
             ui.add_enabled_ui(!self.mount_state.connected, |ui| {
-                for proto in [
-                    MountProtocol::Alpaca,
-                    MountProtocol::AscomCom,
-                    MountProtocol::Indi,
-                    MountProtocol::OnCameraSt4,
-                ] {
-                    ui.selectable_value(&mut self.mount_protocol, proto, proto.label());
-                }
+                choice_combo(
+                    ui,
+                    "hw_mount_protocol",
+                    &mut self.mount_protocol,
+                    &[
+                        MountProtocol::Alpaca,
+                        MountProtocol::AscomCom,
+                        MountProtocol::Indi,
+                        MountProtocol::OnCameraSt4,
+                    ],
+                    |p| p.label().to_string(),
+                );
             });
         });
         ui.add_space(4.0);
@@ -300,12 +305,12 @@ impl ArgusApp {
             ui.horizontal(|ui| {
                 if ui
                     .button(t(
-                        "🎯 Slew to Calibration Spot (Equator)",
-                        "🎯 Zur Kalibrier-Position schwenken (Äquator)",
+                        "🎯 Slew to Calibration Position",
+                        "🎯 Zur Kalibrier-Position schwenken",
                     ))
                     .clicked()
                 {
-                    let _ = self.mount_worker.tx.send(MountCmd::SlewToCalibrationSpot);
+                    self.slew_to_calibration_position();
                     self.active_tab = ActiveTab::LiveViewport;
                 }
                 if ui.button(t("🔄 Test Meridian Flip", "🔄 Meridian-Flip testen")).clicked() {

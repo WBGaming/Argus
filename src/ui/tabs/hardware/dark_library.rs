@@ -2,6 +2,7 @@
 
 use crate::calibration::darks::{DarkCaptureMethod, build_exposure_schedule};
 use crate::ui::ArgusApp;
+use crate::ui::helpers::choice_combo;
 use crate::ui::i18n::{is_de, t};
 use eframe::egui;
 
@@ -16,13 +17,17 @@ impl ArgusApp {
         ui.horizontal(|ui| {
             ui.label(t("Capture method:", "Aufnahmemethode:"));
             ui.add_enabled_ui(!self.dark_cal.is_scanning(), |ui| {
-                for m in [
-                    DarkCaptureMethod::MasterDarkAndBpm,
-                    DarkCaptureMethod::SigmaClippedMean,
-                    DarkCaptureMethod::BpmOnly,
-                ] {
-                    ui.selectable_value(&mut self.dark_cal.method, m, m.label());
-                }
+                choice_combo(
+                    ui,
+                    "hw_dark_method",
+                    &mut self.dark_cal.method,
+                    &[
+                        DarkCaptureMethod::MasterDarkAndBpm,
+                        DarkCaptureMethod::SigmaClippedMean,
+                        DarkCaptureMethod::BpmOnly,
+                    ],
+                    |m| m.label().to_string(),
+                );
             });
         });
         ui.horizontal(|ui| {

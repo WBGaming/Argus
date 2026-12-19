@@ -3,8 +3,9 @@
 //! Kalibrierungs-Überwachung ruhen so lange.
 
 use crate::control::calib_check::CalibSummary;
-use crate::control::quick_cal::{QuickCal, QuickCalFailure, QuickCalStep};
+use crate::control::quick_cal::{CalTrailPoint, QuickCal, QuickCalFailure, QuickCalStep};
 use crate::ui::ArgusApp;
+use crate::ui::tabs::CalViewSnapshot;
 use crate::ui::helpers::{append_session_log, dec_rate_from_calibration};
 use crate::ui::i18n::{is_de, t};
 use crate::ui::wizard::CalibMatrix;
@@ -16,6 +17,13 @@ impl ArgusApp {
             return;
         }
         self.quick_cal = Some(QuickCal::new(self.wizard.cal_pulse_ms.clamp(100, 1600)));
+        // Mini-Ansicht: Startposition des Hauptsterns
+        self.quick_cal_center = self
+            .orchestrator
+            .slots
+            .iter()
+            .find(|s| !s.banned)
+            .map(|s| (s.pred_x, s.pred_y));
         self.status_line = t(
             "Not calibrated: measuring the mount axes while guiding...",
             "Nicht kalibriert: Montierungsachsen werden beim Guiden vermessen...",
@@ -82,7 +90,20 @@ impl ArgusApp {
                 };
             }
             QuickCalStep::Done(r) => {
-                self.quick_cal = None;
+                let ps = self.plate_scale().max(0.01);
+                if let (Some(qc), Some(center)) = (self.quick_cal.take(), self.quick_cal_center.take()) {
+                    let trail = qc
+                        .trail()
+                        .iter()
+                        .map(|p| CalTrailPoint { x: p.x / ps, y: p.y / ps, seg: p.seg })
+                        .collect();
+                    let scale = |u: (f64, f64), d_as: f64| (u.0 * d_as / ps, u.1 * d_as / ps);
+                    self.cal_view_last = Some(CalViewSnapshot {
+                        center,
+                        trail,
+                        axes: Some((scale(r.east_unit, r.ra_dist_as), scale(r.north_unit, r.dec_dist_as))),
+                    });
+                }
                 self.calib_matrix = CalibMatrix {
                     east_unit: r.east_unit,
                     north_unit: r.north_unit,
@@ -116,7 +137,6 @@ impl ArgusApp {
                         r.angle_deg, r.ra_as_per_s, r.dec_as_per_s
                     )
                 };
-                let ps = self.plate_scale().max(0.01);
                 self.finish_calibration(CalibSummary {
                     east_unit: r.east_unit,
                     north_unit: r.north_unit,
@@ -130,6 +150,7 @@ impl ArgusApp {
             }
             QuickCalStep::Failed(f) => {
                 self.quick_cal = None;
+                self.quick_cal_center = None;
                 let reason = match f {
                     QuickCalFailure::NoMotion => t(
                         "the stars barely moved on guide pulses (check the guide cable / ST-4 or mount connection)",

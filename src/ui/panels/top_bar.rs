@@ -21,8 +21,8 @@ impl ArgusApp {
         relabel(&mut self.last_pulse_summary, "No guiding command sent yet", "Noch kein Guiding-Befehl gesendet");
         relabel(
             &mut self.wizard.status_msg,
-            "Ready. Connect camera & mount, optionally slew to equator, then start.",
-            "Bereit. Kamera & Montierung verbinden, ggf. zum Äquator schwenken, dann starten.",
+            "Ready. Connect camera & mount, check the calibration position, then start.",
+            "Bereit. Kamera & Montierung verbinden, Kalibrier-Position prüfen, dann starten.",
         );
         relabel(&mut self.wizard.report.seeing_label, "Not measured yet", "Noch nicht gemessen");
         let id = &self.cfg.model.active_id;

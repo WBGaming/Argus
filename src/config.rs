@@ -4,6 +4,7 @@ use crate::control::dec_gate::DecAlgorithm;
 use crate::control::kalman::{DecGuideMode, GuideParams};
 use crate::control::ppec::PostSlewPeMode;
 use crate::ui::i18n::UiLanguage;
+use crate::ui::theme::UiTheme;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,6 +14,8 @@ use std::path::Path;
 pub struct AppConfig {
     #[serde(default)]
     pub language: UiLanguage,
+    #[serde(default)]
+    pub theme: UiTheme,
     pub model: ModelConfig,
     pub optics: OpticsConfig,
     pub hardware: HardwareConfig,
@@ -184,10 +187,29 @@ pub struct GuidingConfig {
     /// Zielstrecke (px) für den Pulslängen-Rechner der Kalibrierung
     #[serde(default = "default_cal_target_px")]
     pub cal_target_px: f64,
+    /// Vor dem Kalibrieren zur Kalibrier-Position schwenken (nur wenn die aktuelle nicht gut ist)
+    #[serde(default = "default_true")]
+    pub cal_slew: bool,
+    /// Vor dem Schwenk nachfragen
+    #[serde(default = "default_true")]
+    pub cal_slew_confirm: bool,
+    /// Nach der Kalibrierung zur Ausgangsposition zurückfahren
+    #[serde(default = "default_true")]
+    pub cal_return_after: bool,
+    /// Kalibrier-Position: Deklination (°)
+    #[serde(default)]
+    pub cal_target_dec_deg: f64,
+    /// Kalibrier-Position: Stundenwinkel (h, negativ = östlich des Meridians)
+    #[serde(default = "default_cal_target_ha_h")]
+    pub cal_target_ha_h: f64,
 }
 
 fn default_cal_target_px() -> f64 {
     12.0
+}
+
+fn default_cal_target_ha_h() -> f64 {
+    crate::control::cal_position::DEFAULT_TARGET_HA_H
 }
 
 fn default_min_move() -> f64 {
@@ -248,6 +270,11 @@ impl Default for GuidingConfig {
             innovation_gate: false,
             restore_calibration: false,
             cal_target_px: default_cal_target_px(),
+            cal_slew: true,
+            cal_slew_confirm: true,
+            cal_return_after: true,
+            cal_target_dec_deg: 0.0,
+            cal_target_ha_h: default_cal_target_ha_h(),
         }
     }
 }
@@ -416,6 +443,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             language: UiLanguage::En,
+            theme: UiTheme::Dark,
             model: ModelConfig {
                 active_id: "argus_v4_6_pro".into(),
                 frame_budget_ms: 15.0,

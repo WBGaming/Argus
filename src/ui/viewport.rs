@@ -114,6 +114,11 @@ impl LiveViewport {
         }
     }
 
+    /// Live-Bild als Textur mit Bildgröße (px), z. B. für die Mini-Ansicht der Kalibrierung.
+    pub fn live_texture(&self) -> Option<(egui::TextureId, [usize; 2])> {
+        self.texture.as_ref().map(|t| (t.id(), self.frame_size))
+    }
+
     pub fn zoom_texture(&self) -> Option<egui::TextureId> {
         self.zoom_tex.as_ref().map(|t| t.id())
     }

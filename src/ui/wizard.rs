@@ -1,4 +1,4 @@
-use crate::control::quick_cal::{cal_slot, BacklashClear, CalDir, ClearStep};
+use crate::control::quick_cal::{cal_slot, BacklashClear, CalDir, CalSegment, CalTrailPoint, ClearStep};
 use crate::hardware::CameraFrame;
 use crate::ui::i18n::{is_de, t};
 use crate::vision::detector::DetectedStar;
@@ -205,7 +205,8 @@ pub struct CalibrationWizard {
     pub cal_pulse_ms: u32,
     pub status_msg: String,
     pub apply_requested: bool,
-    pub slew_to_cal_requested: bool,
+    /// "Kalibrierung starten" geklickt: die App entscheidet über den Schwenk und startet dann
+    pub start_requested: bool,
     pub flip_requested: bool,
 
     // Phase 1: Hotpixel
@@ -230,6 +231,8 @@ pub struct CalibrationWizard {
     /// Freiräumen des DEC-Spiels vor dem ersten Nord-Puls (läuft, bzw. schon erledigt)
     cal_clear: Option<BacklashClear>,
     cal_clear_done: bool,
+    /// Messpunkte der Achsen-Kalibrierung (px, Median-Verschiebung relativ zum Start)
+    cal_trail: Vec<CalTrailPoint>,
 
     // Phase 4: Periodenfehler (fixe Mindestdauer + adaptives Konvergenz-Lernen)
     pub pe_auto_extend: bool,
@@ -270,12 +273,12 @@ impl CalibrationWizard {
             pe_scan_duration_s: 120.0,
             cal_pulse_ms: 450,
             status_msg: t(
-                "Ready. Connect camera & mount, optionally slew to equator, then start.",
-                "Bereit. Kamera & Montierung verbinden, ggf. zum Äquator schwenken, dann starten.",
+                "Ready. Connect camera & mount, check the calibration position, then start.",
+                "Bereit. Kamera & Montierung verbinden, Kalibrier-Position prüfen, dann starten.",
             )
             .into(),
             apply_requested: false,
-            slew_to_cal_requested: false,
+            start_requested: false,
             flip_requested: false,
             hp_frames_target: 12,
             hp_frames_done: 0,
@@ -293,6 +296,7 @@ impl CalibrationWizard {
             cal_south_vec: (0.0, 0.0),
             cal_clear: None,
             cal_clear_done: false,
+            cal_trail: Vec::new(),
             pe_auto_extend: true,
             pe_max_duration_s: 600.0,
             pe_elapsed_s: 0.0,
@@ -317,6 +321,28 @@ impl CalibrationWizard {
         self.phase == WizardPhase::HotPixels
     }
 
+    /// Läuft gerade die Achsen-Kalibrierung (Phase 3)?
+    pub fn is_calibrating_axes(&self) -> bool {
+        self.phase == WizardPhase::MountCal
+    }
+
+    /// Startposition des hellsten Ankersterns der Achsen-Kalibrierung (px).
+    pub fn cal_star(&self) -> Option<(f32, f32)> {
+        self.cal_anchors.first().copied()
+    }
+
+    /// Messpunkte der Achsen-Kalibrierung (px relativ zum Start).
+    pub fn cal_trail(&self) -> &[CalTrailPoint] {
+        &self.cal_trail
+    }
+
+    /// Gemessene Ost- und Nord-Strecke (px), sobald die Achsen-Kalibrierung fertig ist.
+    pub fn cal_axes_px(&self) -> Option<((f64, f64), (f64, f64))> {
+        (!self.cal_trail.is_empty()
+            && matches!(self.phase, WizardPhase::PeriodicError | WizardPhase::Done))
+        .then_some((self.cal_east_vec, self.cal_north_vec))
+    }
+
     pub fn start(&mut self) {
         self.phase = WizardPhase::HotPixels;
         self.apply_requested = false;
@@ -334,6 +360,7 @@ impl CalibrationWizard {
         self.cal_south_vec = (0.0, 0.0);
         self.cal_clear = None;
         self.cal_clear_done = false;
+        self.cal_trail.clear();
         self.report.dec_clear_ok = true;
         self.report.dec_clear_ms = 0.0;
         self.pe_start_t_s = None;
@@ -600,6 +627,7 @@ impl CalibrationWizard {
             }
             self.cal_anchors = stars.iter().take(20).map(|s| (s.x, s.y)).collect();
             self.cal_prev_med = Some((0.0, 0.0));
+            self.cal_trail.push(CalTrailPoint { x: 0.0, y: 0.0, seg: CalSegment::East });
             self.cal_substep = 1;
             self.status_msg = t("Phase 3/4: RA-East step 1/4...", "Phase 3/4: RA-Ost Schritt 1/4...").into();
             return Some(WizardPulse {
@@ -617,6 +645,11 @@ impl CalibrationWizard {
             self.cal_prev_med.unwrap_or((0.0, 0.0)),
         )?;
         let prev = self.cal_prev_med.replace(cur).unwrap_or(cur);
+        self.cal_trail.push(CalTrailPoint {
+            x: cur.0,
+            y: cur.1,
+            seg: CalSegment::of_substep(self.cal_substep, self.cal_clear.is_some()),
+        });
         let dx = cur.0 - prev.0;
         let dy = cur.1 - prev.1;
         let p_ms = self.cal_pulse_ms;
@@ -1088,27 +1121,11 @@ impl CalibrationWizard {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, camera_looping: bool, mount_connected: bool) {
-        ui.heading(t(
-            "Calibration & Alignment Wizard",
-            "Kalibrierungs- & Ausrichtungs-Assistent",
-        ));
         ui.label(&self.status_msg);
         ui.add_space(6.0);
 
         ui.horizontal(|ui| {
             ui.add_enabled_ui(mount_connected && !self.is_running(), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(t(
-                            "🎯 Slew to Calibration Spot (Equator)",
-                            "🎯 Zur Kalibrier-Position schwenken (Äquator)",
-                        ))
-                        .min_size(egui::vec2(260.0, 28.0)),
-                    )
-                    .clicked()
-                {
-                    self.slew_to_cal_requested = true;
-                }
                 if ui
                     .add(
                         egui::Button::new(t("🔄 Test Meridian Flip", "🔄 Meridian-Flip testen"))
@@ -1123,8 +1140,8 @@ impl CalibrationWizard {
                 ui.colored_label(
                     egui::Color32::from_rgb(235, 203, 139),
                     t(
-                        "Connect mount in the 'Hardware' tab for auto-slew & pier side",
-                        "Für Auto-Schwenk & Pier-Seite Montierung im Reiter 'Hardware' verbinden",
+                        "Connect the mount in the 'Hardware' tab for the calibration position & pier side",
+                        "Für Kalibrier-Position & Pier-Seite Montierung im Reiter 'Hardware' verbinden",
                     ),
                 );
             }
@@ -1208,7 +1225,7 @@ impl CalibrationWizard {
                         )
                         .clicked()
                     {
-                        self.start();
+                        self.start_requested = true;
                     }
                 });
             } else {

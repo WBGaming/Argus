@@ -246,3 +246,22 @@ mod tests {
         assert_eq!(dec_rate_from_calibration(f64::NAN, 3.75), 0.0);
     }
 }
+
+/// Auswahl aus festen Optionen als Dropdown. Liefert `true`, wenn sich der Wert geändert hat.
+pub(in crate::ui) fn choice_combo<T: PartialEq + Copy>(
+    ui: &mut eframe::egui::Ui,
+    id: &str,
+    value: &mut T,
+    options: &[T],
+    label: impl Fn(T) -> String,
+) -> bool {
+    let before = *value;
+    eframe::egui::ComboBox::from_id_salt(id)
+        .selected_text(label(*value))
+        .show_ui(ui, |ui| {
+            for &opt in options {
+                ui.selectable_value(value, opt, label(opt));
+            }
+        });
+    *value != before
+}

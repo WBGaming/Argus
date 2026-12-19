@@ -129,6 +129,9 @@ fn main() -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            ui::icons::install(&cc.egui_ctx);
+            ui::theme::install(&cc.egui_ctx);
+            ui::theme::apply(cfg.theme);
             Ok(Box::new(ui::ArgusApp::new(cfg)))
         }),
     )

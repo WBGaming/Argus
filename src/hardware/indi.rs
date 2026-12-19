@@ -1512,15 +1512,6 @@ impl MountBackend for IndiMount {
         )
     }
 
-    fn slew_to_calibration_spot(&mut self, state: &MountState) -> Result<String> {
-        let target_ra = (state.sidereal_time_h + 0.25).rem_euclid(24.0);
-        self.slew_to(target_ra, 0.0)?;
-        Ok(crate::ui::i18n::l10n!(
-            "INDI: slewing to calibration position (RA {target_ra:.2}h, Dec 0.0°)...",
-            "INDI: Fahre zur Kalibrier-Position (RA {target_ra:.2}h, Dec 0.0°)..."
-        ))
-    }
-
     fn trigger_meridian_flip(&mut self, state: &MountState) -> Result<()> {
         // Unter INDI wird ein Meridian-Flip typischerweise durch Slew zur aktuellen RA/Dec
         // nach Meridiandurchgang ausgelöst.

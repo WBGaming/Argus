@@ -56,7 +56,6 @@ pub enum MountCmd {
         ra_hours: f64,
         dec_deg: f64,
     },
-    SlewToCalibrationSpot,
     TriggerMeridianFlip,
     SetTracking(bool),
     AbortSlew,
@@ -360,26 +359,6 @@ impl MountBackend for AlpacaMount {
         Ok(())
     }
 
-    fn slew_to_calibration_spot(&mut self, state: &MountState) -> Result<String> {
-        let base = self.base();
-        let lst = alpaca_req(
-            &self.host,
-            self.port,
-            "GET",
-            &format!("{base}/siderealtime"),
-            "",
-        )
-        .ok()
-        .and_then(|v| v.as_f64())
-        .unwrap_or(state.sidereal_time_h);
-        let target_ra = (lst + 0.25).rem_euclid(24.0);
-        self.slew_to(target_ra, 0.0)?;
-        Ok(crate::ui::i18n::l10n!(
-            "Slewing to calibration position (RA {target_ra:.2}h, Dec 0.0°)...",
-            "Fahre zur Kalibrier-Position (RA {target_ra:.2}h, Dec 0.0°)..."
-        ))
-    }
-
     fn trigger_meridian_flip(&mut self, state: &MountState) -> Result<()> {
         let next_pier = if state.side_of_pier == 0 { 1 } else { 0 };
         alpaca_req(
@@ -494,24 +473,6 @@ impl MountWorker {
                                         let _ = ev_tx.send(MountEvent::Error(format!(
                                             "{}: {e:#}",
                                             crate::ui::i18n::t("Slew error", "Slew-Fehler")
-                                        )));
-                                    }
-                                }
-                            }
-                        }
-                        MountCmd::SlewToCalibrationSpot => {
-                            if let Some(b) = backend.as_mut() {
-                                match b.slew_to_calibration_spot(&state) {
-                                    Ok(msg) => {
-                                        let _ = ev_tx.send(MountEvent::Status(msg));
-                                    }
-                                    Err(e) => {
-                                        let _ = ev_tx.send(MountEvent::Error(format!(
-                                            "{}: {e:#}",
-                                            crate::ui::i18n::t(
-                                                "Calibration slew",
-                                                "Kalibrier-Slew"
-                                            )
                                         )));
                                     }
                                 }

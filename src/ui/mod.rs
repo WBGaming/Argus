@@ -1,7 +1,9 @@
 pub mod eye_icon;
 pub mod graphs;
 pub mod i18n;
+pub mod icons;
 pub mod settings;
+pub mod theme;
 pub mod viewport;
 pub mod wizard;
 
@@ -238,6 +240,12 @@ pub struct ArgusApp {
     /// Laufende automatische Neuverbindung (None = keine)
     cam_reconnect: Option<crate::ui::ops::AutoReconnect>,
     mount_reconnect: Option<crate::ui::ops::AutoReconnect>,
+    /// Kalibrier-Schwenk (hin, kalibrieren, zurück) und seine Rückfrage
+    cal_slew: Option<crate::ui::ops::CalSlew>,
+    cal_slew_confirm_open: bool,
+    /// Mini-Ansicht: Startposition des Sterns bei laufender QuickCal und letzte fertige Kalibrierung
+    quick_cal_center: Option<(f32, f32)>,
+    cal_view_last: Option<crate::ui::tabs::CalViewSnapshot>,
     diag_dumped_for_current_loss: bool,
     /// Fast-Track Auto-Exposure (mit Dark-Library-Snap & Hysterese)
     last_auto_exp_adjust: Instant,
@@ -540,6 +548,10 @@ impl ArgusApp {
             mount_watchdog_tripped: false,
             cam_reconnect: None,
             mount_reconnect: None,
+            cal_slew: None,
+            cal_slew_confirm_open: false,
+            quick_cal_center: None,
+            cal_view_last: None,
             diag_dumped_for_current_loss: false,
             last_auto_exp_adjust: Instant::now(),
             auto_exp_snr_hist: VecDeque::with_capacity(8),
@@ -591,6 +603,7 @@ impl eframe::App for ArgusApp {
         self.poll_v3_finetune();
         self.check_hardware_watchdogs();
         self.poll_auto_reconnect();
+        self.poll_calibration_slew();
         self.poll_cloud_hub();
         self.poll_app_update();
 
@@ -625,10 +638,9 @@ impl eframe::App for ArgusApp {
             self.wizard.apply_requested = false;
             self.apply_wizard_results();
         }
-        if self.wizard.slew_to_cal_requested {
-            self.wizard.slew_to_cal_requested = false;
-            let _ = self.mount_worker.tx.send(MountCmd::SlewToCalibrationSpot);
-            self.active_tab = ActiveTab::LiveViewport;
+        if self.wizard.start_requested {
+            self.wizard.start_requested = false;
+            self.request_calibration_start();
         }
         if self.wizard.flip_requested {
             self.wizard.flip_requested = false;
@@ -693,10 +705,7 @@ impl eframe::App for ArgusApp {
             ActiveTab::AiEngine => self.show_ai_engine_tab(ui),
             ActiveTab::Wizard => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.wizard
-                        .show(ui, self.looping, self.mount_state.connected);
-                    self.show_calibration_options(ui);
-                    self.show_guiding_assistant(ui);
+                    self.show_calibration_tab(ui);
                 });
             }
             ActiveTab::Performance => self.show_performance_tab(ui),
@@ -708,6 +717,7 @@ impl eframe::App for ArgusApp {
 
         self.show_dark_dialogs(&ctx);
         self.show_uncalibrated_dialog(&ctx);
+        self.show_cal_slew_dialog(&ctx);
 
         // Datensammel-Modus: Rückfrage Hochladen / Später / Löschen
         self.show_training_prompt_window(&ctx);

@@ -143,6 +143,11 @@ jobs:
     name: macOS Apple Silicon (.dmg)
     # macos-14 wurde von GitHub abgeschaltet ("configuration not supported"); macos-15 = Apple Silicon
     runs-on: macos-15
+    env:
+      # Mindest-macOS fuer Tests und Release-Build (gleicher Cache, gleiche Flags), passend zu
+      # LSMinimumSystemVersion. Das fehlende ___isPlatformVersionAtLeast der ONNX Runtime loest
+      # build.rs, das libclang_rt.osx.a dazulinkt.
+      MACOSX_DEPLOYMENT_TARGET: "13.4"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -154,7 +159,15 @@ jobs:
       - name: Build release binary (Apple Silicon)
         env:
           ARGUS_MODEL_KEY_HEX: ${{ secrets.ARGUS_MODEL_KEY_HEX }}
-        run: cargo build --release --bin argus
+        run: |
+          set -o pipefail
+          if ! cargo build --release --bin argus 2>&1 | tee build_macos.log; then
+            # Fehlertext als Annotationen ausgeben (GitHub zeigt max. 10 pro Step), ohne Log-Download lesbar
+            grep -E "^(error|warning: unused)|ld: |Undefined symbols|undefined reference|note: \"?ld|clang: error|_[A-Za-z0-9_]+\", referenced from" build_macos.log \
+              | head -n 6 | while IFS= read -r line; do echo "::error title=macOS build::${line}"; done
+            tail -n 4 build_macos.log | while IFS= read -r line; do echo "::error title=macOS build (tail)::${line}"; done
+            exit 1
+          fi
 
       - name: Package Argus.app & DMG
         run: |
@@ -204,7 +217,7 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>LSMinimumSystemVersion</key>
-            <string>12.0</string>
+            <string>13.4</string>
             <key>NSHighResolutionCapable</key>
             <true/>
           </dict>
