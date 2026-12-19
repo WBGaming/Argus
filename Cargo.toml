@@ -1,6 +1,6 @@
 [package]
 name = "argus"
-version = "0.9.7"
+version = "0.9.8"
 edition = "2024"
 description = "Native Rust multi-star autoguider with 2D seeing AI, adaptive PPEC, comet vector tracking, and N.I.N.A./INDI integration"
 homepage = "https://argusguiding.com"
